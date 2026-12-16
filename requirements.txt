@@ -1,0 +1,23 @@
+# kEFIT Python environment: Python 3.12 (/usr/bin/python3.12), exact versions.
+# These are the versions the pipeline was developed and validated with (Dec 2026).
+# Install with ./setup_venv.sh, or by hand from THIS folder (the wheel path is relative):
+#   pip install --no-deps -r requirements.txt && pip install --no-deps .
+numpy==2.4.4
+scipy==1.16.2
+matplotlib==3.10.8
+f90nml==1.5.0
+freeqdsk==0.5.2
+# eqtools: the PyPI 1.5.0 source does not build (missing _tricub.h), so use the wheel
+# in wheels/, built from the local eqtools 1.5.0 source (commit 4f5e2a1)
+./wheels/eqtools-1.5.0-cp312-cp312-linux_x86_64.whl
+# dependencies of the above
+contourpy==1.3.2
+cycler==0.12.1
+fonttools==4.58.4
+fortranformat==2.0.3
+kiwisolver==1.4.8
+packaging==25.0
+pillow==11.2.1
+pyparsing==3.2.3
+python-dateutil==2.9.0.post0
+six==1.17.0

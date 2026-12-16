@@ -1,0 +1,67 @@
+"""Step 1: generate the EFIT k-files with the (local, safety-patched) IDL code.
+
+IDL `run_kefit` (kefit/idl/run_kefit.pro) calls the local copy of run_efitkts.pro, which
+  - runs EFIT in mode -5 to write the base k-file k<shot>.<ms> with the settings of the
+    magnetics-only EFIT21 tree (READS the tree only), and
+  - adds the Thomson pressure profile (get_ts_pressure) to make the kinetic k-file
+    qx<shot>.<ms>, here with /realr (RPRESS = R of each TS point, EFIT maps it to psi).
+This is k-file generation ONLY: the local IDL copies have every tree-writing path
+disabled (/RUNEFIT and EFIT mode 2 refused, MDSOUT forced to 0), and every k-file is
+checked by kefit.checker before use.
+"""
+import os
+import subprocess
+
+from . import config
+from .namelist import check
+
+
+def ms_of(t):
+    """Time in s -> integer ms used in EFIT file names (k1140701023.01800)."""
+    return int(round(t * 1000))
+
+
+def kfile_names(shot, t):
+    """(base k-file, kinetic k-file) names that IDL writes for this time."""
+    ms = ms_of(t)
+    return f'k{shot}.{ms:05d}', f'qx{shot}.{ms:05d}'
+
+
+def generate_kfiles(shot, times, workdir, log=print):
+    """Run IDL for this shot, ONE CALL PER TIME, and return {t: (base k-file, kinetic k-file)}.
+    Existing, checked k-files are reused.
+
+    One time per call matters: get_ts_pressure median-filters the core Te and ne over
+    (requested times x channels) with a 3x3 window whenever 3 or more times are requested
+    in one call, which mixes each middle time's profile with its neighbours (and, on
+    shots with alternating TS laser calibrations, mixes the two calibrations)."""
+    os.makedirs(workdir, exist_ok=True)
+    # IDL batch file that compiles the local routines: the template with the installed path
+    setup = os.path.join(workdir, 'setup_kefit.pro')
+    with open(os.path.join(config.IDL_DIR, 'setup_kefit.pro')) as fh:
+        text = fh.read().replace('{KEFIT_IDL_DIR}', config.IDL_DIR)
+    with open(setup, 'w') as fh:
+        fh.write(text)
+    # EFIT (spawned by IDL in mode -5) needs the libgfortran.so.4 shipped in kefit/lib
+    env = dict(os.environ, LD_LIBRARY_PATH=config.LIB_DIR + ':' + os.environ.get('LD_LIBRARY_PATH', ''))
+    out = {t: tuple(os.path.join(workdir, n) for n in kfile_names(shot, t)) for t in times}
+    knots = '[' + ','.join(f'{k:g}' for k in config.PP_KNOTS) + ']'
+    for t in times:
+        if all(os.path.exists(p) for p in out[t]):
+            continue
+        # IDL batch input: compile the local routines, make the k-files, quit
+        script = (f'@{setup[:-4]}\n'
+                  f"run_kefit, {shot}, [{t:.4f}], rundir='{workdir}', /realr, ppknti={knots}\n"
+                  'exit\n')
+        log(f'  IDL: generating k-files for {shot} at {t:.4f} s (k-file generation only)')
+        with open(os.path.join(workdir, f'idl_console_{ms_of(t):05d}.log'), 'w') as fh:
+            subprocess.run(['idl'], input=script, text=True, stdout=fh, stderr=subprocess.STDOUT,
+                           timeout=1800, env=env)
+    for t, (base, kin) in out.items():
+        for path, kinetic in [(base, False), (kin, True)]:
+            if not os.path.exists(path):
+                raise RuntimeError(f'IDL did not produce {path}; see the idl_console logs in {workdir}')
+            problems, _ = check(path, require_kinetic=kinetic)
+            if problems:
+                raise RuntimeError(f'k-file check failed for {path}: {problems}')
+    return out

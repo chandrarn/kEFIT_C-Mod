@@ -1,0 +1,28 @@
+# ---- run products (written under the base folder; see README "Where the output goes") ----
+output/
+work/
+data/
+backup/
+
+# ---- Python environments and build leftovers ----
+# (the environment is rebuilt from pyproject.toml, requirements.txt and wheels/ by setup_venv.sh)
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# ---- personal project notes ----
+C-Mod_kEFIT_project_goals .md
+
+# ---- editors / OS ----
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# ---- local reference copies (C-Mod wiki pages) ----
+docs/EFIT - Alcator.pdf

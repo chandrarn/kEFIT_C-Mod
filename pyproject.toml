@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kefit"
+version = "1.0.0"
+description = "Offline kinetic EFIT for Alcator C-Mod: Thomson pressure and ECE sawtooth q = 1 constraints, with MDS+ write protection"
+readme = "README_kEFIT.md"
+requires-python = ">=3.12,<3.13"
+# Exact versions the pipeline was validated with. eqtools 1.5.0 from PyPI does not build
+# (its source lacks _tricub.h): install the wheel in wheels/ first, e.g. with
+# `pip install -r requirements.txt` (see setup_venv.sh). MDSplus is NOT listed: it comes
+# from the system MDSplus install (/usr/local/mdsplus/python), added to the venv by a .pth file.
+dependencies = [
+    "numpy==2.4.4",
+    "scipy==1.16.2",
+    "matplotlib==3.10.8",
+    "f90nml==1.5.0",
+    "freeqdsk==0.5.2",
+    "eqtools==1.5.0",
+]
+
+[project.scripts]
+kefit-run = "kefit.cli:main"
+kefit-timeseries = "kefit.timeseries:main"
+kefit-sequence = "kefit.sequence:main"
+kefit-backup = "kefit.backup:main"
+kefit-check-kfile = "kefit.checker:cli"
+
+[tool.setuptools]
+packages = ["kefit"]
+
+[tool.setuptools.package-data]
+kefit = ["idl/*.pro", "lib/*", "green_local/*"]

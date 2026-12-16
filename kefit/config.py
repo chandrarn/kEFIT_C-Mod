@@ -1,0 +1,81 @@
+"""
+kEFIT: paths and default fit settings.
+
+Two kinds of paths:
+  * files shipped with the package (IDL routines, the libgfortran copy for the EFIT binary,
+    the local Green-table directory): found next to this file, wherever kefit is installed;
+  * everything the pipeline WRITES (MDS+ caches, tree backups, k-files and EFIT runs, final
+    products): under one base directory, chosen with --base-dir, or the environment variable
+    KEFIT_BASE_DIR, or else the current working directory. See set_base_dir().
+"""
+import os
+
+# ----------------------------------------------------------------------------- package files
+PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+IDL_DIR = os.path.join(PACKAGE_DIR, 'idl')                  # local, safety-patched IDL routines
+LIB_DIR = os.path.join(PACKAGE_DIR, 'lib')                  # libgfortran.so.4 for the EFIT binary
+GREEN_DIR = os.path.join(PACKAGE_DIR, 'green_local') + '/'  # Green tables + fixed dprobe.dat
+EFIT_EXE = '/usr/local/cmod/codes/efit/bin/efitd6565d'      # 65x65, double precision (system)
+
+# ----------------------------------------------------------------------------- output folders
+def set_base_dir(base=None):
+    """Set the folder everything is written under (default: $KEFIT_BASE_DIR, else the current
+    working directory):
+        data/    MDS+ fetch caches (Thomson, ECE), safe to delete
+        backup/  read-only copies of the EFIT21/EFIT01 trees of each shot (MDS+ safety check)
+        work/    k-files and every EFIT run (iterations), per shot
+        output/  final products (g/a/k-files, figures, summaries), per shot
+    """
+    global BASE_DIR, DATA_DIR, BACKUP_DIR, WORK_DIR, OUTPUT_DIR
+    BASE_DIR = os.path.abspath(base or os.environ.get('KEFIT_BASE_DIR') or os.getcwd())
+    DATA_DIR = os.path.join(BASE_DIR, 'data')
+    BACKUP_DIR = os.path.join(BASE_DIR, 'backup')
+    WORK_DIR = os.path.join(BASE_DIR, 'work')
+    OUTPUT_DIR = os.path.join(BASE_DIR, 'output')
+
+
+set_base_dir()
+
+
+def analysis_folder(shot, folder, default_sub):
+    """Folder read by kefit-timeseries / kefit-sequence, as (path, read subfolders too?).
+    folder given: output/<shot>/<folder>, subfolders included.
+    folder not given: output/<shot>/<default_sub> if it exists (e.g. runs made with
+    --out-subdir timeseries/<part>), else the summaries directly in output/<shot>/ (runs made
+    without --out-subdir), without subfolders, so that other runs of the shot kept in
+    subfolders are not mixed in."""
+    root = os.path.join(OUTPUT_DIR, str(shot))
+    if folder is not None:
+        return os.path.join(root, folder), True
+    if os.path.isdir(os.path.join(root, default_sub)):
+        return os.path.join(root, default_sub), True
+    return root, False
+
+# ----------------------------------------------------------------------------- EFIT trees
+EFIT_TREE = 'efit21'          # magnetics-only EFIT used for settings, TS mapping, comparison
+
+# ----------------------------------------------------------------------------- Thomson
+TS_R = 0.69                   # m, major radius of the vertical TS chords
+TS_TCI_RANGE = (0.8, 1.2)     # warn if the TS line integral / TCI is outside this
+MAX_REL_TE_ERR = 1.0          # drop TS pressure points with sigma_Te/Te above this
+
+# ----------------------------------------------------------------------------- pressure fit
+PP_KNOTS = [0.0, 0.25, 0.5, 0.75, 0.9, 1.0]    # p' spline knots (psi_N)
+PP_TENSION = 20.0             # spline tension: p' close to piecewise linear, no overshoot
+P_BDRY_SIG = 500.0            # Pa, boundary point p(psi_N=1) = 0 +- this
+PP_ZERO_ENDS = True           # p'(0) = p'(1) = 0 (KPPBDRY/PPBDRY at the first/last knot)
+
+# ----------------------------------------------------------------------------- q = 1
+Q1_WEIGHT = 1.0               # FWTXXQ, weight of q = 1 at the sawtooth inversion radius
+TOL_PSI = 0.005               # stop when the inversion-radius psi_N changes by less than this
+                              # (EFIT run-to-run jitter is ~0.003-0.006; 0.005 in psi_N is < 1 mm in R)
+MAX_IT = 8                    # max EFIT runs per stage
+SAWTOOTH_WINDOW = 0.020       # s, crashes averaged for R_inv (or the nearest 3 within 50 ms)
+
+# ----------------------------------------------------------------------------- edge model
+EDGE_PSI_M = 0.5              # psi_N beyond which the monotone edge model replaces the TS points
+EDGE_STEP = 0.05              # spacing of the synthetic edge-model points in psi_N
+EDGE_REL_SIG = 0.05           # relative error of the synthetic points (floor P_BDRY_SIG)
+TOL_EDGE = 0.03               # stop when the model's p_m and alpha change by less than this
+EDGE_AUTO_RISE = 1.0          # kPa: --edge-model auto adds the edge stage if the plain kinetic
+                              # fit's p(psi_N) rises by more than this anywhere

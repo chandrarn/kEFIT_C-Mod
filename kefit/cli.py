@@ -1,0 +1,392 @@
+"""
+kefit-run: kinetic EFIT reconstructions for C-Mod, offline, from the Thomson pressure and the
+ECE sawtooth inversion radius. See README_kEFIT.md.
+
+  kefit-run --shot 1140701023 --times 0.96 1.0 1.04
+  kefit-run --shot 1140701023 --times 1.76 1.8 1.84 --edge-model on          (ramp-down)
+  kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 --ts-scale-tci --jobs 8   (time series)
+
+Steps for each shot:
+  0. safety: confirm `unshare -rn` isolates the network (EFIT runs offline), and back up
+     the EFIT21 and EFIT01 trees of the shot (read-only) unless <base>/backup/ has them
+  1. k-files with IDL (k-file generation only; reads EFIT21 and Thomson from MDS+)
+  2. Thomson frame check against the interferometer (warning only)
+  3. sawtooth crashes and inversion radius from ECE
+  4. per time: magnetics-only EFIT, then the kinetic fit with q = 1 at R_inv (iterated),
+     optionally followed by the edge model
+  5. outputs in <base>/output/<shot>/, including sawtooth_check_*.pdf when q = 1 was constrained
+  6. safety: compare EFIT21/EFIT01 with the backup (always, also after an error); any changed
+     record or new data is reported loudly and the exit code is 2
+Nothing is written to MDS+.
+"""
+import os
+import sys
+import shutil
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import MDSplus
+
+from .mds import connect
+from . import config, thomson, sawtooth
+from . import backup as backup_efit_trees
+from .kfiles import generate_kfiles, kfile_names, ms_of
+from .efit import network_is_isolated, read_gfile, afile_of
+from .kinetic import fit_time, quality, save_json
+from .plots import eq_from_efit21, pressure_points, plot_final, r_q1_midplane, plot_sawtooth_check
+from .eqtools_ext import CModEFITxxTree
+
+# trees a mistaken run could write to: base k-files inherit MDS_TREE='efit21', and
+# run_efitkts sets MDS_TREE='efit01' in the kinetic k-files
+PROTECTED_TREES = ['efit21', 'efit01']
+
+
+def backup_trees(shot):
+    """Back up the protected EFIT trees of this shot (read-only) unless already backed up."""
+    for tree in PROTECTED_TREES:
+        status = backup_efit_trees.ensure_backup(tree, shot)
+        print(f'  MDS+ backup {tree.upper()} {shot}: {status} ({config.BACKUP_DIR}/{tree}_{shot}.pkl)')
+
+
+def check_trees(shot):
+    """Compare the protected trees with their backups; loud message and False on any change."""
+    all_ok = True
+    for tree in PROTECTED_TREES:
+        r = backup_efit_trees.check_unchanged(tree, shot)
+        if r['missing_backup']:
+            print(f'  MDS+ check {tree.upper()} {shot}: no tree / no backup, nothing to compare')
+            continue
+        if r['ok']:
+            print(f'  MDS+ check {tree.upper()} {shot}: OK, {r["n_same"]}/{r["n_saved"]} records '
+                  f'byte-identical to the backup, no new data')
+        else:
+            all_ok = False
+            print('\n' + '!' * 78)
+            print(f'  MDS+ CHECK FAILED for {tree.upper()} {shot}: {len(r["changed"])} records changed, '
+                  f'{len(r["new"])} nodes with new data since the backup')
+            for path in (r['changed'] + r['new'])[:20]:
+                print(f'     {path}')
+            print(f'  The original records are in {config.BACKUP_DIR}/{tree}_{shot}.pkl (see kefit/backup.py '
+                  f'for how to restore). Stop and investigate before running anything else.')
+            print('!' * 78 + '\n')
+    return all_ok
+
+
+def rf_power(shot, t):
+    """Net ICRF power [MW] averaged over t +- 10 ms (for the figure title only; nan if missing)."""
+    try:
+        conn = connect()
+        conn.openTree('cmod', shot)
+        node = r'\CMOD::TOP.RF.ANTENNA:RESULTS:PWR_NET_TOT'
+        p, tt = np.asarray(conn.get(node).data()), np.asarray(conn.get(f'dim_of({node})').data())
+        conn.closeAllTrees()
+        return float(np.mean(p[abs(tt - t) < 0.01]))
+    except Exception:
+        return np.nan
+
+
+def time_range(start, end, dt):
+    """Times start, start+dt, ... up to and including end (rounded to 0.1 ms)."""
+    if dt <= 0 or end < start:
+        raise SystemExit('--time-range needs END >= START and DT > 0')
+    return [float(x) for x in np.round(np.arange(start, end + dt / 2, dt), 4)]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--shot', type=int, required=True)
+    when = ap.add_mutually_exclusive_group(required=True)
+    when.add_argument('--times', type=float, nargs='+', help='times in s')
+    when.add_argument('--time-range', type=float, nargs=3, metavar=('START', 'END', 'DT'),
+                      help='times START, START+DT, ... END in s (e.g. 0.55 1.53 0.02). Tip: with 100 Hz '
+                           'Thomson, a DT that is a multiple of 0.01 s puts every time on its own TS frame')
+    ap.add_argument('--timeseries', action='store_true',
+                    help='also make the time-series plot for --times runs (always made with --time-range)')
+    ap.add_argument('--base-dir', help='write data/, backup/, work/ and output/ under this folder '
+                                       '(default: $KEFIT_BASE_DIR, else the current directory)')
+    ap.add_argument('--jobs', type=int, default=1,
+                    help='number of times processed in parallel (IDL k-files and EFIT fits; default 1)')
+    ap.add_argument('--edge-model', nargs='?', const='on', default='auto', choices=['off', 'on', 'auto'],
+                    help='replace the TS points beyond psi_m by a monotone edge model: on (ramp-down; '
+                         '"--edge-model" alone), off, or auto (default: decided once for all the times of '
+                         'the run, on if any plain kinetic fit is non-monotonic by more than '
+                         f'{config.EDGE_AUTO_RISE:g} kPa)')
+    ap.add_argument('--psi-m', type=float, default=config.EDGE_PSI_M,
+                    help=f'start of the edge model in psi_N (default {config.EDGE_PSI_M})')
+    ap.add_argument('--q1-weight', type=float, default=config.Q1_WEIGHT,
+                    help=f'FWTXXQ, weight of q = 1 at the inversion radius (default {config.Q1_WEIGHT:g})')
+    ap.add_argument('--ts-frames', default='nearest', choices=['nearest', 'agree'],
+                    help='nearest: use the TS frame nearest each time (default); agree: move each time to '
+                         'the nearest TS frame (within 2 frames) whose TS/TCI is inside --ts-tci-range')
+    ap.add_argument('--ts-tci-range', type=float, nargs=2, default=list(config.TS_TCI_RANGE), metavar=('LO', 'HI'),
+                    help=f'accepted TS/TCI range (default {config.TS_TCI_RANGE[0]} {config.TS_TCI_RANGE[1]})')
+    ap.add_argument('--ts-scale-tci', action='store_true',
+                    help='scale each frame\'s TS pressure points by TCI/TS (density calibrated to the interferometer)')
+    ap.add_argument('--work-subdir', default='',
+                    help='use work/<shot>/<subdir>/ for k-files and EFIT runs; needed to run several '
+                         'invocations for the SAME shot in parallel (IDL/EFIT write fixed-name files)')
+    ap.add_argument('--out-subdir', default='',
+                    help='write outputs to output/<shot>/<subdir>/ (e.g. for tests of non-default settings)')
+    ap.add_argument('--rerun', action='store_true', help='delete earlier EFIT runs for these times first')
+    args = ap.parse_args()
+    shot = args.shot
+    times = args.times if args.times else time_range(*args.time_range)
+    config.set_base_dir(args.base_dir)
+    config.Q1_WEIGHT = args.q1_weight
+    args.jobs = max(1, args.jobs)
+
+    print(f'kEFIT pipeline: shot {shot}, {len(times)} times {times[0]}-{times[-1]} s, output under '
+          f'{config.BASE_DIR}, {args.jobs} parallel job(s)')
+    print(f'  edge model: {args.edge_model} '
+          f'(psi_N > {args.psi_m:g}), q=1 weight {args.q1_weight:g}, TS frames: {args.ts_frames}'
+          + (f' (TS/TCI {args.ts_tci_range[0]:g}-{args.ts_tci_range[1]:g})' if args.ts_frames == 'agree' else '')
+          + (', TS scaled to TCI' if args.ts_scale_tci else ''))
+    if not network_is_isolated():
+        raise SystemExit('ABORT: `unshare -rn` does not isolate the network; EFIT would not be offline')
+    print('  offline EFIT confirmed: no network inside `unshare -rn`')
+
+    # MDS+ safety net: back up before anything reads the trees, verify at the end (always)
+    backup_trees(shot)
+    try:
+        run(args, shot, times)
+    finally:
+        print()
+        if not check_trees(shot):
+            sys.exit(2)
+
+
+def run(args, shot, times):
+    work = os.path.join(config.WORK_DIR, str(shot), args.work_subdir)
+    out = os.path.join(config.OUTPUT_DIR, str(shot), args.out_subdir)
+    os.makedirs(out, exist_ok=True)
+    e21 = CModEFITxxTree(shot, tree=config.EFIT_TREE)
+    ts = thomson.fetch(shot)
+    lo, hi = args.ts_tci_range
+
+    # 2a. --ts-frames agree: move each time to the nearest TS frame that agrees with the TCI
+    #     (before the k-files, which are made for the final times)
+    if args.ts_frames == 'agree':
+        new_times = []
+        for t in times:
+            t_ts, ratio = thomson.agreeing_frame(ts, t, e21, (lo, hi))
+            if t_ts is None:
+                print(f'  t = {t} s: no TS frame within 2 frames has TS/TCI in {lo:g}-{hi:g} '
+                      f'(nearest: {ratio:.2f}); time dropped')
+                continue
+            t_new = round(t_ts, 3)            # ms precision: get_ts_pressure takes the nearest frame
+            if t_new in new_times:
+                print(f'  t = {t} s -> TS frame at {t_ts:.4f} s, already used; time dropped')
+                continue
+            if abs(t_new - t) > 1e-6:
+                print(f'  t = {t} s -> {t_new} s (TS frame at {t_ts:.4f} s, TS/TCI {ratio:.2f})')
+            new_times.append(t_new)
+        times = new_times
+        if not times:
+            raise SystemExit('no times left after --ts-frames agree')
+
+    # 1. k-files
+    kfiles = make_kfiles(shot, times, os.path.join(work, 'kfiles'), args.jobs)
+
+    # 2. Thomson frame check (and --ts-scale-tci: rescale the TS pressure to the interferometer)
+    ts_scale = {}
+    for t in times:
+        it, t_ts, ratio = thomson.ts_tci_ratio(ts, t, e21)
+        flag = '' if lo <= ratio <= hi else \
+            '   <-- WARNING: TS density disagrees with the interferometer; see --ts-frames / --ts-scale-tci'
+        print(f'  TS frame {it} at {t_ts:.4f} s for t = {t} s: TS/TCI = {ratio:.2f}{flag}')
+        if args.ts_scale_tci and not (np.isfinite(ratio) and ratio > 0):
+            print('      WARNING: no valid TS/TCI ratio for this frame: TS pressure NOT scaled')
+        elif args.ts_scale_tci:
+            base, kin = kfiles[t]
+            kfiles[t] = (base, thomson.scale_kfile_to_tci(kin, os.path.join(work, 'kfiles_tci'), ratio))
+            ts_scale[t] = 1.0 / ratio
+            print(f'      TS pressure scaled by TCI/TS = {1.0 / ratio:.3f}')
+
+    # 3. sawteeth
+    sd = sawtooth.fetch(shot)
+    tb, rmag = e21.getTimeBase(), e21.getMagR()
+    crash_t = sawtooth.detect_crashes(sd, lambda tt: np.interp(tt, tb, rmag))
+    if len(crash_t):
+        print(f'  {len(crash_t)} sawtooth crashes detected (last at {crash_t[-1]:.3f} s)')
+    else:
+        print('  WARNING: no sawtooth crashes detected on ECE: the fits run without the q = 1 constraint')
+
+    # 4. fits, all times first. With --edge-model auto the choice is made ONCE for all the times
+    #    of this run: if any time needs the edge stage, every time gets it. (Deciding frame by
+    #    frame mixed two fit models within a time sequence, which added frame-to-frame jitter
+    #    in the multi-shot tests of Dec 2026.)
+    edge_tag = {'off': '', 'on': f'_edge{args.psi_m:g}', 'auto': f'_auto{args.psi_m:g}'}[args.edge_model]
+    def fit_one(t, edge, wdir=None):
+        """One time: (t, (result, R_inv) or None, log lines). Runs in a worker thread; each time
+        has its own run folder, so times are independent."""
+        lines = []
+        if wdir is None:
+            # one run directory per time and setting, so different settings never share runs
+            wdir = os.path.join(work, f'{ms_of(t):05d}' + edge_tag + ('_tci' if args.ts_scale_tci else '')
+                                + (f'_fwtxxq{args.q1_weight:g}' if args.q1_weight != 1.0 else ''))
+            if args.rerun and os.path.isdir(wdir):
+                shutil.rmtree(wdir)
+        r_axis = float(np.interp(t, tb, rmag))
+        r_inv, n_crash = sawtooth.inversion_radius(crash_t, sd, t, r_axis)
+        lines.append(f'\n  t = {t} s: ECE inversion radius {r_inv*100:.1f} cm ({n_crash} crashes)'
+                     + (', refit with the edge model' if edge == 'on' and args.edge_model == 'auto' else ''))
+        try:
+            res = fit_time(shot, t, kfiles[t], r_inv, wdir, edge=edge, psi_m=args.psi_m, log=lines.append)
+            return t, (res, r_inv), lines
+        except RuntimeError as err:              # e.g. EFIT 'Problem in Decomposition': no g-file
+            lines.append(f'    WARNING: t = {t} s skipped, EFIT failed: {err}')
+            return t, None, lines
+
+    def fit_all(jobs_list):
+        """Run fit_one over [(t, edge, wdir), ...], args.jobs at a time; print each log in one piece."""
+        done = {}
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            for t, result, lines in pool.map(lambda a: fit_one(*a), jobs_list):
+                print('\n'.join(lines), flush=True)
+                done[t] = result
+        return done
+
+    fits = {t: r for t, r in fit_all([(t, args.edge_model, None) for t in times]).items() if r is not None}
+    failed = [t for t in times if t not in fits]
+    times = [t for t in times if t in fits]
+    if not times:
+        raise SystemExit(f'EFIT failed at every time: {failed}')
+    if args.edge_model == 'auto':
+        need = [t for t in times if fits[t][0]['edge_model']]
+        if need and len(need) < len(times):
+            print(f'\n  edge model auto: needed at {need} s, so it is applied to every time of this run')
+            redo = [(t, 'on', os.path.dirname(fits[t][0]['final']['rundir']))
+                    for t in times if not fits[t][0]['edge_model']]
+            for t, result in fit_all(redo).items():
+                if result is None:
+                    failed.append(t)
+                    del fits[t]
+                else:
+                    result[0]['edge_mode'] = 'auto'
+                    fits[t] = result
+            times = [t for t in times if t in fits]
+
+    # 5. outputs
+    rows, saw_fits = [], []
+    for t in times:
+        ms = ms_of(t)
+        res, r_inv = fits[t]
+        qual = quality(res, kfiles[t][1])
+        res['quality'] = qual
+        res['ts_frames'], res['ts_scale_tci'] = args.ts_frames, ts_scale.get(t)
+
+        # copy the products of the final EFIT run, and of the magnetics-only run it is compared
+        # with, to output/ (so that output/ is self-contained and work/ can be deleted)
+        f = res['final']
+        tag = f'{shot}_{ms:05d}'
+        gname = f'gEQDSK_kEFIT_{tag}'
+        shutil.copy(f['gfile'], os.path.join(out, gname))
+        shutil.copy(afile_of(f['gfile']), os.path.join(out, f'aEQDSK_kEFIT_{tag}'))
+        shutil.copy(res['mag_gfile'], os.path.join(out, f'gEQDSK_mag_{tag}'))
+        shutil.copy(afile_of(res['mag_gfile']), os.path.join(out, f'aEQDSK_mag_{tag}'))
+        kq = [n for n in os.listdir(f['rundir']) if n.startswith('qx')][0]   # final k-file (with our entries)
+        shutil.copy(os.path.join(f['rundir'], kq), os.path.join(out, f'kfile_kEFIT_{tag}'))
+        save_json(os.path.join(out, f'summary_{tag}.json'), res)
+
+        eqs = {'EFIT21': eq_from_efit21(e21, t), 'mag': read_gfile(res['mag_gfile']),
+               'kin': read_gfile(f['gfile'])}
+        pts = pressure_points(os.path.join(f['rundir'], kq), eqs['kin'])
+        sub = "kin: /realr, filtered TS, q=1 at ECE R$_{inv}$, p'(0)=p(1)=p'(1)=0"
+        if res['edge_model']:                         # the edge stage was used (on, or auto and needed)
+            sub += f', monotone edge model beyond $\\psi_N$={args.psi_m:g}'
+        if args.ts_scale_tci:
+            sub += (f', TS x TCI/TS = {ts_scale[t]:.2f}' if t in ts_scale else ', TS not scaled (no TS/TCI)')
+        plot_final(os.path.join(out, f'final_{tag}.pdf'), shot, ms, eqs, pts, r_inv,
+                   rf_power(shot, t), sub)
+        print(f'  -> {os.path.relpath(out, config.BASE_DIR)}/{gname}, final_{tag}.pdf')
+        print('     ' + ', '.join(f'{k} {v:.3g}' if isinstance(v, float) else f'{k} {v}' for k, v in qual.items()))
+        # warnings: anything that should make you look at final_<tag>.pdf before using the result
+        problems = []
+        if any(fl.startswith(('Error #19', 'Error #1,', 'Error #4')) for fl in qual['efit_flags']):
+            problems.append('EFIT did not converge / poor fit (' + '; '.join(qual['efit_flags']) + ')')
+        if qual['p_max_rise_kPa'] > 1.0:
+            problems.append(f'pressure not monotonic (rises by {qual["p_max_rise_kPa"]:.1f} kPa)')
+        if qual['p_min_kPa'] < -0.1:
+            problems.append(f'negative pressure ({qual["p_min_kPa"]:.2f} kPa)')
+        if not res['converged']:
+            # say which iteration did not settle: the q = 1 location, or (edge stage) the edge model
+            last = f
+            q1_ok = last['siwantq'] is None or abs(last['psin_rinv_out'] - last['siwantq']) < config.TOL_PSI
+            what = 'edge model (p_m, alpha still changing; q = 1 location converged)' if q1_ok else 'q = 1 location'
+            problems.append(f'{what} not converged in {config.MAX_IT} EFIT runs')
+        if res['r_inv'] is not None and abs(qual['q_at_rinv'] - 1) > 0.05:
+            problems.append(f'q at the inversion radius is {qual["q_at_rinv"]:.3f}')
+        for msg in problems:
+            print(f'     WARNING: {msg}' + ('' if res['edge_model'] or 'q at' in msg else
+                                            '  -> consider --edge-model on (see README_kEFIT.md)'))
+        rows.append((t, res['edge_model'], f['stage'], f['it'], r_inv, qual))
+        saw_fits.append((t, r_inv, r_q1_midplane(eqs['kin'])))
+
+    # sawtooth sanity check for the times of this invocation (only if q = 1 was constrained)
+    if any(np.isfinite(ri) for _, ri, _ in saw_fits):
+        ms_all = sorted(ms_of(t) for t in times)
+        name = f'sawtooth_check_{shot}_{ms_all[0]:05d}' + (f'-{ms_all[-1]:05d}' if len(ms_all) > 1 else '') + '.pdf'
+        plot_sawtooth_check(os.path.join(out, name), shot, sd, crash_t, tb, rmag, saw_fits,
+                            config.SAWTOOTH_WINDOW)
+        print(f'\n  -> {os.path.relpath(out, config.BASE_DIR)}/{name}')
+    else:
+        print('\n  no ECE inversion radius at any time: no q = 1 constraint, no sawtooth_check plot')
+
+    # time series of this run's times: with --time-range, or --times plus --timeseries (and two or
+    # more times fitted); kefit-timeseries can combine several runs. Every time also has its own
+    # final_<tag>.pdf (kinetic vs magnetics-only vs EFIT21).
+    if (args.time_range or args.timeseries) and len(times) >= 2:
+        ms_all = sorted(ms_of(t) for t in times)
+        stem = os.path.join(out, f'timeseries_{shot}_{ms_all[0]:05d}-{ms_all[-1]:05d}')
+        try:
+            from . import timeseries
+            n = timeseries.make(shot, [os.path.join(out, f'summary_{shot}_{ms:05d}.json') for ms in ms_all],
+                                stem + '.pdf', stem + '.txt')
+            print(f'  -> {os.path.relpath(stem, config.BASE_DIR)}.pdf/.txt ({n} times)')
+        except Exception as err:                  # a plotting problem must not lose the fits
+            print(f'  WARNING: time-series plot failed ({type(err).__name__}: {err}); '
+                  f'run kefit-timeseries to retry')
+
+    # summary table for this invocation (appended)
+    with open(os.path.join(out, 'summary.txt'), 'a') as fh:
+        for t, edge, stage, it, r_inv, q in rows:
+            q_inv = f'{q["q_at_rinv"]:.3f}' if q['q_at_rinv'] is not None else '-'   # '-': no q = 1 constraint
+            fh.write(f'{shot} t={t:.3f}s edge={"psi_m=%.2f" % args.psi_m if edge else "off"} '
+                     f'fwtxxq={args.q1_weight:g} '
+                     f'final={stage}_it{it} R_inv={r_inv*100:.1f}cm q(R_inv)={q_inv} '
+                     f'q0={q["q0"]:.3f} psiN(q=1)={q["psin_q1"]:.3f} q95={q["q95"]:.2f} '
+                     f'betap={q["betap"]:.3f} li={q["li"]:.2f} chi2_mag={q["chi2_mag"]:.2f} '
+                     f'chi2_p/pt={q["chi2_p_per_ts_point"]:.2f} p0={q["p0_kPa"]:.1f}kPa '
+                     f'p_min={q["p_min_kPa"]:.2f}kPa max_rise={q["p_max_rise_kPa"]:.2f}kPa '
+                     f'flags={";".join(q["efit_flags"]) or "-"}\n')
+        for t in failed:
+            fh.write(f'{shot} t={t:.3f}s FAILED: EFIT produced no equilibrium (see work/ logfile)\n')
+    if failed:
+        print(f'\n  WARNING: no equilibrium at {failed} s (EFIT failed); the other times are fine')
+
+
+def make_kfiles(shot, times, kdir, jobs):
+    """k-files for all times in kdir; returns {t: (base k-file, kinetic k-file)}.
+    With jobs > 1 the missing ones are made by parallel IDL sessions, each in its own
+    sub-folder kdir/job<n>/ (IDL and EFIT write fixed-name files in their folder), then copied
+    into kdir so that later runs find and reuse them."""
+    os.makedirs(kdir, exist_ok=True)
+    todo = [t for t in times if not all(os.path.exists(os.path.join(kdir, n)) for n in kfile_names(shot, t))]
+    if jobs > 1 and len(todo) > 1:
+        chunks = [todo[i::jobs] for i in range(min(jobs, len(todo)))]
+        print(f'  IDL: making k-files for {len(todo)} times in {len(chunks)} parallel sessions')
+
+        def make(i_chunk):
+            i, chunk = i_chunk
+            sub_dir = os.path.join(kdir, f'job{i}')
+            made = generate_kfiles(shot, chunk, sub_dir, log=lambda m: None)
+            for base, kin in made.values():
+                for path in (base, kin):
+                    shutil.copy(path, os.path.join(kdir, os.path.basename(path)))
+        with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
+            list(pool.map(make, enumerate(chunks)))
+    return generate_kfiles(shot, times, kdir)          # makes any still missing; checks every k-file
+
+if __name__ == '__main__':
+    main()
