@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "kefit"
 version = "1.0.0"
 description = "Offline kinetic EFIT for Alcator C-Mod: Thomson pressure and ECE sawtooth q = 1 constraints, with MDS+ write protection"
-readme = "README_kEFIT.md"
+readme = "README.md"
 requires-python = ">=3.12,<3.13"
 # Exact versions the pipeline was validated with. eqtools 1.5.0 from PyPI does not build
 # (its source lacks _tricub.h): install the wheel in wheels/ first, e.g. with

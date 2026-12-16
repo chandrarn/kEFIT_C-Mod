@@ -1,6 +1,6 @@
 """
 kefit-run: kinetic EFIT reconstructions for C-Mod, offline, from the Thomson pressure and the
-ECE sawtooth inversion radius. See README_kEFIT.md.
+ECE sawtooth inversion radius. See README.md.
 
   kefit-run --shot 1140701023 --times 0.96 1.0 1.04
   kefit-run --shot 1140701023 --times 1.76 1.8 1.84 --edge-model on          (ramp-down)
@@ -319,7 +319,7 @@ def run(args, shot, times):
             problems.append(f'q at the inversion radius is {qual["q_at_rinv"]:.3f}')
         for msg in problems:
             print(f'     WARNING: {msg}' + ('' if res['edge_model'] or 'q at' in msg else
-                                            '  -> consider --edge-model on (see README_kEFIT.md)'))
+                                            '  -> consider --edge-model on (see README.md)'))
         rows.append((t, res['edge_model'], f['stage'], f['it'], r_inv, qual))
         saw_fits.append((t, r_inv, r_q1_midplane(eqs['kin'])))
 

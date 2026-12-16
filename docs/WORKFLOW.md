@@ -7,7 +7,7 @@ between "shot number and time" and the final gEQDSK file:
 - what this project added for pulling, checking and fitting Thomson data, and for constraining
   q and the pressure shape.
 
-For how to install and *run* it, see `README_kEFIT.md`. The tests behind each default are
+For how to install and *run* it, see `README.md`. The tests behind each default are
 recorded in `docs/development_notes.md`.
 
 ---

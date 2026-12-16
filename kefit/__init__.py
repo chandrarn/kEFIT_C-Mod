@@ -1,4 +1,4 @@
-"""kEFIT: offline kinetic EFIT for C-Mod (see README_kEFIT.md)."""
+"""kEFIT: offline kinetic EFIT for C-Mod (see README.md)."""
 import warnings
 
 # eqtools warns on import that its optional tricubic-spline extension is missing; kEFIT does
