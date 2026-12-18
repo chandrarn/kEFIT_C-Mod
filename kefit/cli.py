@@ -43,19 +43,29 @@ PROTECTED_TREES = ['efit21', 'efit01']
 
 
 def backup_trees(shot):
-    """Back up the protected EFIT trees of this shot (read-only) unless already backed up."""
+    """Back up the protected EFIT trees of this shot (read-only) unless already backed up.
+    Returns {tree: 'created' | 'existing' | 'no tree'}."""
+    status = {}
     for tree in PROTECTED_TREES:
-        status = backup_efit_trees.ensure_backup(tree, shot)
-        print(f'  MDS+ backup {tree.upper()} {shot}: {status} ({config.BACKUP_DIR}/{tree}_{shot}.pkl)')
+        status[tree] = backup_efit_trees.ensure_backup(tree, shot)
+        print(f'  MDS+ backup {tree.upper()} {shot}: {status[tree]} ({config.BACKUP_DIR}/{tree}_{shot}.pkl)')
+    return status
 
 
-def check_trees(shot):
-    """Compare the protected trees with their backups; loud message and False on any change."""
+def check_trees(shot, status):
+    """Compare the protected trees with their backups; loud message and False on any change, or
+    if a backup this run relied on has disappeared (it can then not be verified)."""
     all_ok = True
     for tree in PROTECTED_TREES:
         r = backup_efit_trees.check_unchanged(tree, shot)
         if r['missing_backup']:
-            print(f'  MDS+ check {tree.upper()} {shot}: no tree / no backup, nothing to compare')
+            if status.get(tree) in ('created', 'existing'):
+                all_ok = False
+                print(f'  MDS+ CHECK NOT POSSIBLE for {tree.upper()} {shot}: its backup '
+                      f'{config.BACKUP_DIR}/{tree}_{shot}.pkl has disappeared during the run. Check the tree '
+                      f'by other means (e.g. kefit-backup on a copy made elsewhere) before relying on it.')
+            else:
+                print(f'  MDS+ check {tree.upper()} {shot}: this shot has no {tree.upper()} tree, nothing to compare')
             continue
         if r['ok']:
             print(f'  MDS+ check {tree.upper()} {shot}: OK, {r["n_same"]}/{r["n_saved"]} records '
@@ -103,6 +113,9 @@ def main():
                            'Thomson, a DT that is a multiple of 0.01 s puts every time on its own TS frame')
     ap.add_argument('--timeseries', action='store_true',
                     help='also make the time-series plot for --times runs (always made with --time-range)')
+    ap.add_argument('--keep-backup', action='store_true',
+                    help='keep the EFIT21/EFIT01 tree backups made by this run (about 100 MB per shot) '
+                         'after the final check. Default: they are deleted once the check has passed')
     ap.add_argument('--base-dir', help='write data/, backup/, work/ and output/ under this folder '
                                        '(default: $KEFIT_BASE_DIR, else the current directory)')
     ap.add_argument('--jobs', type=int, default=1,
@@ -147,17 +160,60 @@ def main():
                          'network on this machine; EFIT would not be offline (see README, Requirements)')
     print(f'  offline EFIT confirmed: no network inside `{" ".join(isolation_command())}`')
 
-    # MDS+ safety net: back up before anything reads the trees, verify at the end (always)
+    # MDS+ safety net: back up before anything reads the trees, verify at the end (always).
+    # The backup is marked as in use first, so that a parallel run of the same shot that finishes
+    # earlier does not delete it.
+    markers = [backup_efit_trees.register_use(tree, shot) for tree in PROTECTED_TREES]
     try:
-        backup_trees(shot)
-    except RuntimeError as err:
-        raise SystemExit(f'ABORT: {err}')
+        status = backup_trees(shot)
+        for tree, st in status.items():
+            if st == 'created':                  # made by this run: temporary unless --keep-backup
+                backup_efit_trees.mark_temporary(tree, shot, not args.keep_backup)
+            elif st == 'existing' and args.keep_backup:
+                backup_efit_trees.mark_temporary(tree, shot, False)
+    except BaseException as err:                 # release the markers whatever went wrong
+        for m in markers:
+            backup_efit_trees.release_use(m)
+        if isinstance(err, RuntimeError):
+            raise SystemExit(f'ABORT: {err}')
+        raise
+    ok = False
     try:
         run(args, shot, times)
     finally:
         print()
-        if not check_trees(shot):
+        ok = check_trees(shot, status)
+        for m in markers:
+            backup_efit_trees.release_use(m)
+        cleanup_backups(shot, status, ok, args.keep_backup, markers)
+        if not ok:
             sys.exit(2)
+
+
+def cleanup_backups(shot, status, ok, keep, markers):
+    """After the final check (this run's in-use markers already released): delete temporary backups
+    (made by a kefit-run without --keep-backup), unless the check failed (the backup is what you
+    would restore from; it is then made permanent) or another run of the shot still uses them (the
+    last run to finish deletes them). Backups kept on purpose (--keep-backup, kefit-backup, or
+    made before temporary backups existed) are never deleted."""
+    for tree, st in status.items():
+        if st == 'no tree':
+            continue
+        where = f'{config.BACKUP_DIR}/{tree}_{shot}.pkl'
+        if not backup_efit_trees.is_temporary(tree, shot):
+            if os.path.exists(where):
+                print(f'  MDS+ backup {tree.upper()} {shot}: kept in {where}'
+                      + (' (--keep-backup)' if keep else ' (a permanent backup)'))
+        elif not ok:
+            backup_efit_trees.mark_temporary(tree, shot, False)
+            print(f'  MDS+ backup {tree.upper()} {shot}: KEPT because the check failed ({where})')
+        elif backup_efit_trees.in_use_by_others(tree, shot):
+            print(f'  MDS+ backup {tree.upper()} {shot}: kept for now, another run of this shot is using it '
+                  f'(the last run to finish deletes it)')
+        else:
+            backup_efit_trees.delete_backup(tree, shot)
+            print(f'  MDS+ backup {tree.upper()} {shot}: deleted after the successful check '
+                  f'(use --keep-backup to keep it)')
 
 
 def run(args, shot, times):

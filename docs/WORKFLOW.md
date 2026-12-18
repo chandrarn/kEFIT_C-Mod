@@ -267,6 +267,10 @@ kinetic results to EFIT01. The layers below stop any of that from happening:
      `<base>/backup/`.
    - At the end, every record is compared byte-for-byte, and any node that has gained data is
      flagged. Failures are reported loudly, with exit code 2.
+   - If the check passes, the backup is deleted, so that `backup/` (about 100 MB per shot) does
+     not fill up a user's folder unnoticed. `--keep-backup` keeps it; a failed check always
+     keeps it; backups made with `kefit-backup` are permanent. Several runs of one shot share a
+     backup (a lock and in-use markers), and the last one to finish deletes it.
 
 ---
 

@@ -135,7 +135,7 @@ The installation provides these commands:
 | `kefit-run` | the pipeline: k-files, EFIT fits, figures, summaries |
 | `kefit-timeseries` | time-series plot combining all runs of a shot (each `--time-range` run also makes its own) |
 | `kefit-sequence` | frame-to-frame stability analysis of a run over consecutive TS frames |
-| `kefit-backup` | back up and verify the EFIT21/EFIT01 trees of shots (read-only) |
+| `kefit-backup` | make permanent backups of the EFIT21/EFIT01 trees of shots (read-only), and verify them |
 | `kefit-check-kfile` | safety check of EFIT k-files |
 
 ---
@@ -153,7 +153,7 @@ Everything is written under one **base folder**, chosen in this order:
 | `output/<shot>/[<subdir>/]` | the products: kinetic and magnetics-only g- and a-files, k-files, figures, summaries |
 | `work/<shot>/` | k-files and every EFIT run (all iterations), with logs |
 | `data/` | caches of the Thomson and ECE data fetched from MDS+ (safe to delete) |
-| `backup/` | read-only copies of the EFIT21/EFIT01 trees of each shot run |
+| `backup/` | read-only copies of the EFIT21/EFIT01 trees (about 100 MB per shot), deleted after each run unless kept (see below) |
 
 A convenient setup is one base folder per project, for example:
 
@@ -164,8 +164,16 @@ export KEFIT_BASE_DIR=/my/scratch/kefit_runs
 `output/` is self-contained: it holds everything the figures, `kefit-timeseries` and
 `kefit-sequence` need, including the magnetics-only fit of every time. `work/` (all EFIT
 iterations and logs, several MB per time) can be deleted once a run is done; keep it only if
-you want to inspect individual iterations or EFIT logs. Keep `backup/`: a later run of the same
-shot compares the trees with it.
+you want to inspect individual iterations or EFIT logs.
+
+`backup/` is normally empty after a run: each run backs up the trees of its shot, and deletes
+the backup once the final tree check has passed. A backup is kept if the check failed (it is
+the evidence), if the run used `--keep-backup`, or if it was made by `kefit-backup`; a kept
+backup is reused, and never deleted, by later runs of the same shot (which saves about 30 s
+per run). While a run is going, `backup/` also holds small `.lock`, `.temporary` and
+`.inuse.<host>.<pid>` files; they let several runs of one shot share a backup, and the last one
+to finish deletes it. Delete kept backups by hand when you no longer need them (they are
+read-only, so use `rm -f`).
 
 ---
 
@@ -276,7 +284,7 @@ earlier EFIT runs of those times first; different settings already go to differe
 **Checking or backing up by hand:**
 
 ```bash
-kefit-backup 1120207008 1140815006               # back up if needed, then verify
+kefit-backup 1120207008 1140815006               # permanent backup if needed, then verify
 kefit-check-kfile $KEFIT_BASE_DIR/work/1120207008/kfiles/qx*
 ```
 
@@ -288,7 +296,7 @@ kefit-check-kfile $KEFIT_BASE_DIR/work/1120207008/kfiles/qx*
 | per time, k-files not yet made (IDL step included) | about 12–15 s |
 | per time, k-files already made (a rerun with other settings) | a few s |
 | each extra EFIT iteration (edge model, slow convergence; at most 16 EFIT runs per time) | about 0.5 s |
-| first run of a shot in a base folder: backup of EFIT21/EFIT01 (about 100 MB) | about 30 s, once |
+| backup of EFIT21/EFIT01 (about 100 MB), unless a kept backup exists | about 30 s |
 
 So a single time takes about 30 s from scratch, and 50 times about 10–15 minutes on one core.
 `--jobs N` divides the per-time part by up to N. Each job uses about one core (IDL briefly uses
@@ -318,6 +326,7 @@ above grow.
 | `--out-subdir SUB` | none | write the products to `output/<shot>/SUB/` |
 | `--work-subdir SUB` | none | use `work/<shot>/SUB/`; lets several runs of the **same shot** go at once |
 | `--rerun` | off | delete earlier EFIT runs of these times first (k-files are kept) |
+| `--keep-backup` | off | keep the EFIT21/EFIT01 backup of the shot after the final check (by default it is deleted once the check has passed) |
 
 Settings without a command-line option (spline knots, tolerances, thresholds) are in
 `kefit/config.py`.
@@ -346,6 +355,7 @@ For one shot and a list of times:
    geometry; then, if the edge model applies, a second iterated stage with it.
 5. **Outputs** and warnings (see [Outputs](#outputs)).
 6. **Tree check.** EFIT21/EFIT01 are compared with the backup, always, also after an error.
+   If the check passes, the backup is deleted (unless `--keep-backup`); if it fails, it is kept.
 
 ---
 
@@ -506,8 +516,10 @@ magnetics-only), the even − odd TS frame offset, and every frame's p(ψ_N) and
   `backup/<tree>_<shot>.pkl` (read-only files), unless a backup exists. At the end of the run,
   also after an error, every saved record is compared byte for byte with the live tree, and
   nodes that gained data are flagged. A clean run prints `MDS+ check … OK`; any difference
-  prints `MDS+ CHECK FAILED` with the nodes, and the exit code is 2. `kefit-backup SHOT` runs
-  the same backup and check by hand.
+  prints `MDS+ CHECK FAILED` with the nodes, and the exit code is 2. After a successful check
+  the backup made by the run is deleted (about 100 MB per shot, so `backup/` does not grow
+  unnoticed); `--keep-backup` keeps it, and a failed check always keeps it. `kefit-backup
+  SHOT` makes a permanent backup and runs the check by hand.
 
 ---
 
@@ -539,7 +551,7 @@ magnetics-only), the even − odd TS frame offset, and every frame's p(ψ_N) and
 | `kefit/plots.py` | `final_` and `sawtooth_check_` figures |
 | `kefit/timeseries.py` | `kefit-timeseries` |
 | `kefit/sequence.py` | `kefit-sequence` |
-| `kefit/backup.py` | `kefit-backup`: backup and check of EFIT21/EFIT01 (read-only) |
+| `kefit/backup.py` | `kefit-backup`: backup and check of EFIT21/EFIT01 (read-only), and the deletion of a run's backup |
 | `kefit/checker.py` | `kefit-check-kfile`: k-file safety checker |
 | `kefit/namelist.py` | k-file namelist reading and appending |
 | `kefit/eqtools_ext.py` | eqtools class that reads the EFITxx trees |

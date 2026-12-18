@@ -71,11 +71,11 @@ def backup(tree_name, shot):
             'saved_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'how_to_restore_one': "tree.tdiExecute('SerializeIn($)', MDSplus.Uint8Array(np.frombuffer(blob, np.uint8)))"}
     base = os.path.join(config.BACKUP_DIR, f'{tree_name}_{shot}')
-    with open(base + '.pkl', 'wb') as fh:
+    with open(base + '.pkl.partial', 'wb') as fh:
         pickle.dump({'meta': meta, 'records': records}, fh)
-    with open(base + '_inventory.txt', 'w') as fh:
+    with open(base + '_inventory.txt.partial', 'w') as fh:
         fh.write('\n'.join(inventory) + '\n')
-    size_mb = os.path.getsize(base + '.pkl') / 1e6
+    size_mb = os.path.getsize(base + '.pkl.partial') / 1e6
     print(f'  {tree_name} {shot}: {len(inventory)} nodes, {len(records)} with data, '
           f'{n_fail} read errors -> {base}.pkl ({size_mb:.1f} MB)')
     return meta
@@ -84,15 +84,74 @@ def backup(tree_name, shot):
 def ensure_backup(tree_name, shot):
     """Back up the tree for this shot unless a backup already exists. The backup files are
     made read-only. Returns 'existing', 'created' or 'no tree'."""
+    import fcntl
     os.makedirs(config.BACKUP_DIR, exist_ok=True)
     base = os.path.join(config.BACKUP_DIR, f'{tree_name}_{shot}')
-    if os.path.exists(base + '.pkl'):
-        return 'existing'
-    if backup(tree_name, shot) is None:
-        return 'no tree'
-    for ext in ('.pkl', '_inventory.txt'):
-        os.chmod(base + ext, 0o444)
+    # one run at a time per tree/shot: a run of the same shot started meanwhile waits here until
+    # the backup is complete, then uses it ('existing')
+    with open(base + '.lock', 'w') as lock:
+        fcntl.lockf(lock, fcntl.LOCK_EX)
+        if os.path.exists(base + '.pkl'):
+            return 'existing'
+        if backup(tree_name, shot) is None:
+            return 'no tree'
+        # files were written as *.partial: make them read-only, inventory first, the .pkl last,
+        # so that a .pkl only ever exists complete
+        for ext in ('_inventory.txt', '.pkl'):
+            os.chmod(base + ext + '.partial', 0o444)
+            os.replace(base + ext + '.partial', base + ext)
     return 'created'
+
+
+# ---------------------------------------------------------------------------------------------
+# Temporary backups (kefit-run deletes the backups it made once its final check has passed)
+# ---------------------------------------------------------------------------------------------
+def _base(tree_name, shot):
+    return os.path.join(config.BACKUP_DIR, f'{tree_name}_{shot}')
+
+
+def register_use(tree_name, shot):
+    """Mark the backup of this tree/shot as in use by this process, so that another kefit-run of
+    the same shot (in parallel) does not delete it. Returns the marker path (see release_use)."""
+    import socket
+    os.makedirs(config.BACKUP_DIR, exist_ok=True)
+    marker = f'{_base(tree_name, shot)}.inuse.{socket.gethostname()}.{os.getpid()}'
+    with open(marker, 'w') as fh:
+        fh.write(datetime.datetime.now().isoformat() + '\n')
+    return marker
+
+
+def release_use(marker):
+    if os.path.exists(marker):
+        os.remove(marker)
+
+
+def in_use_by_others(tree_name, shot, own_marker=None):
+    """True if another process has marked this backup as in use (a marker left by a run that was
+    killed hard also counts, which keeps the backup: the safe side)."""
+    import glob
+    return any(m != own_marker for m in glob.glob(f'{_base(tree_name, shot)}.inuse.*'))
+
+
+def mark_temporary(tree_name, shot, temporary=True):
+    """A '.temporary' flag next to a backup means: made by kefit-run without --keep-backup, to be
+    deleted by the last run of the shot to finish (after a successful check)."""
+    flag = _base(tree_name, shot) + '.temporary'
+    if temporary:
+        open(flag, 'w').close()
+    elif os.path.exists(flag):
+        os.remove(flag)
+
+
+def is_temporary(tree_name, shot):
+    return os.path.exists(_base(tree_name, shot) + '.temporary')
+
+
+def delete_backup(tree_name, shot):
+    """Delete the backup files of this tree/shot (they are read-only, but the folder is not)."""
+    for ext in ('.pkl', '_inventory.txt', '.temporary', '.lock'):
+        if os.path.exists(_base(tree_name, shot) + ext):
+            os.remove(_base(tree_name, shot) + ext)
 
 
 def check_unchanged(tree_name, shot):
@@ -156,7 +215,8 @@ def verify(tree_name, shot):
 def main():
     import argparse
     ap = argparse.ArgumentParser(description='Back up (read-only) the EFIT21 and EFIT01 trees of the '
-                                             'given shots if not yet backed up, then verify them.')
+                                             'given shots if not yet backed up, then verify them. '
+                                             'These backups are permanent: kefit-run never deletes them.')
     ap.add_argument('shots', type=int, nargs='+')
     ap.add_argument('--base-dir', help='folder for backup/ (default: $KEFIT_BASE_DIR or the current directory)')
     args = ap.parse_args()
@@ -164,6 +224,7 @@ def main():
     for shot in args.shots:
         for tree_name in TREES:
             print(f'  {tree_name} {shot}: backup {ensure_backup(tree_name, shot)}')
+            mark_temporary(tree_name, shot, False)   # made permanent, even if a kefit-run made it
             verify(tree_name, shot)
 
 
