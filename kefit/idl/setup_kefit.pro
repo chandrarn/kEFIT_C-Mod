@@ -1,5 +1,7 @@
 ; setup_kefit.pro  --  TEMPLATE of an IDL batch file. kefit.kfiles writes a copy with
-; {KEFIT_IDL_DIR} replaced by the installed kefit/idl folder and runs it with '@'.
+; {KEFIT_IDL_DIR} replaced by the installed kefit/idl folder and {WOLFE_DIR} by the folder
+; holding the original run_efitkts routines (/mnt/home/wolfe or /home/wolfe, depending on
+; how home folders are mounted on the machine), and runs it with '@'.
 ;
 ; Replaces the compile-time "@" include lines in run_efitkts.pro, edit_kfile.pro and
 ; spawn_efitk.pro, which point at paths that no longer exist on Linux
@@ -16,16 +18,16 @@
 ; Not compiled (only needed for options we do not use):
 ;   /usr/local/cmod/idl/GENIE/mlr_functions, neutron_rate  -> only for /HIREX_TI
 ;   /mnt/home/wolfe/idl/run_efit/tail_pressure.pro (has its own broken @ include) -> only for /TAIL
-!path = !path + ':' + '/mnt/home/wolfe/idl/run_efit'           $
-              + ':' + '/mnt/home/wolfe/vms-idl/idl/cmod/efit'   $
-              + ':' + '/mnt/home/wolfe/vms-idl/idl/version2'
-.compile /mnt/home/wolfe/idl/edit_arr.pro
-.compile /mnt/home/wolfe/vms-idl/idl/cmod/efit/filhd.pro
-.compile /mnt/home/wolfe/vms-idl/idl/cmod/efit/struct2nml.pro
+!path = !path + ':' + '{WOLFE_DIR}/idl/run_efit'           $
+              + ':' + '{WOLFE_DIR}/vms-idl/idl/cmod/efit'   $
+              + ':' + '{WOLFE_DIR}/vms-idl/idl/version2'
+.compile {WOLFE_DIR}/idl/edit_arr.pro
+.compile {WOLFE_DIR}/vms-idl/idl/cmod/efit/filhd.pro
+.compile {WOLFE_DIR}/vms-idl/idl/cmod/efit/struct2nml.pro
 ; find_nml_end: KEFIT-LOCAL rewrite (double-quote aware), replaces the run_efit version
 .compile {KEFIT_IDL_DIR}/find_nml_end.pro
-.compile /mnt/home/wolfe/idl/run_efit/get_ts_pressure.pro
-.compile /mnt/home/wolfe/idl/run_efit/nustar.pro
+.compile {WOLFE_DIR}/idl/run_efit/get_ts_pressure.pro
+.compile {WOLFE_DIR}/idl/run_efit/nustar.pro
 .compile {KEFIT_IDL_DIR}/spawn_efitk.pro
 .compile {KEFIT_IDL_DIR}/edit_kfile.pro
 .compile {KEFIT_IDL_DIR}/run_efitkts.pro

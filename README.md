@@ -41,20 +41,33 @@ access, and checks the EFIT trees before and after every run (see [MDS+ safety](
 
 ## Requirements
 
-A C-Mod Linux workstation (for example the PSFC `mfews` machines) with:
+A C-Mod Linux workstation (tested on the PSFC machines mfews-rianc, Ubuntu 24.04, and mfews03,
+Ubuntu 26.04) with:
 
 - **MDS+ read access** to the C-Mod data server `alcdata`, and the MDSplus Python package of
   the system install (`/usr/local/mdsplus/python`);
+- **the MDS+ tree paths** (`default_tree_path`, ...) set in your shell. Login shells on the
+  `mfews` machines set them from `/etc/profile.d/mdsplus.sh`; a non-interactive shell (e.g. a
+  command run through `ssh host '...'`) may not, so use `bash -lc '...'` there. Without them the
+  pipeline stops before doing anything (`TreeNOPATH`);
 - **IDL** on the `PATH` (`idl`), used only to write k-files;
 - **read access** to the C-Mod EFIT installation (`/usr/local/cmod/codes/efit/bin/efitd6565d`),
-  to `/usr/local/cmod/idl`, and to the original `run_efitkts` routines in
-  `/mnt/home/wolfe/idl/run_efit` and `/mnt/home/wolfe/vms-idl/idl`;
-- **Python 3.12** (`/usr/bin/python3.12`);
-- **`unshare -rn`**, which runs EFIT in a namespace without network access. The pipeline
-  refuses to start if this does not isolate the network.
+  to `/usr/local/cmod/idl`, and to J. Wolfe's original `run_efitkts` routines. These are found
+  automatically under `/mnt/home/wolfe` or `/home/wolfe` (home folders are mounted differently
+  on different machines); set `KEFIT_WOLFE_DIR` if they are elsewhere;
+- **Python 3.12**: `/usr/bin/python3.12` if the machine has it. Otherwise (e.g. Ubuntu 26.04,
+  which ships Python 3.14) `setup_venv.sh` uses `uv` to provide a Python 3.12, downloading it
+  the first time (internet access needed once);
+- **a way to run EFIT without network access**, without root: the first of `unshare -rn`,
+  `unshare -Un` and `bwrap --unshare-net` that works on the machine is used, after checking that
+  the MDS+ server really cannot be reached from inside it. (On Ubuntu 26.04, `unshare -rn` is
+  blocked by AppArmor and `unshare -Un` is used.) If none works, the pipeline refuses to start.
 
 The EFIT binary needs `libgfortran.so.4`, which newer Ubuntu releases no longer ship; a copy
 is included in the package (`kefit/lib`) and used automatically.
+
+The source folder may appear under different paths on different machines (e.g.
+`/mnt/home/rianc/Documents/kEFIT` or `/home/rianc/Documents/kEFIT`); either works.
 
 ---
 
@@ -315,7 +328,7 @@ Settings without a command-line option (spline knots, tolerances, thresholds) ar
 
 For one shot and a list of times:
 
-0. **Safety.** Checks that `unshare -rn` blocks the network, and backs up the EFIT21 and
+0. **Safety.** Checks that EFIT can be run with no network (`unshare` or `bwrap`, verified), and backs up the EFIT21 and
    EFIT01 trees of the shot (read-only) unless `backup/` already has them.
 1. **k-files (IDL), one IDL call per time.** EFIT in mode −5 writes the base k-file
    `k<shot>.<ms>` with EFIT21's settings. `run_efitkts` with `/realr` adds the Thomson pressure
@@ -471,6 +484,10 @@ magnetics-only), the even − odd TS frame offset, and every frame's p(ψ_N) and
 | `t = … s skipped, EFIT failed` | EFIT produced no equilibrium (e.g. "Problem in Decomposition" in `work/…/logfile`); the other times are kept and the failure is listed in `summary.txt` |
 | `EFIT flags #20/#21` in the summary | EFIT's own consistency warnings; they also appear in EFIT21's slices |
 | `MDS+ CHECK FAILED` | see [MDS+ safety](#mds-safety): stop and investigate |
+| `ABORT: cannot open the EFIT21 tree ... (TreeNOPATH)` | the MDS+ tree paths are not set in this shell: use a login shell, or `source /etc/profile.d/mdsplus.sh` |
+| `ABORT: none of unshare -rn, unshare -Un, bwrap ... isolates the network` | no unprivileged way to run EFIT offline on this machine: use another machine, or ask the administrators to allow user namespaces for `unshare` |
+| `IDL did not produce ...k-file` | see `work/<shot>/kfiles/idl_console_<ms>.log`; "Error opening file" for `.../wolfe/...` means the original routines were not found (set `KEFIT_WOLFE_DIR`) |
+| `setup_venv.sh`: `No interpreter found for path /usr/bin/python3.12` | old version of the script; the current one falls back to a uv-managed Python 3.12 |
 
 ---
 
@@ -481,7 +498,10 @@ magnetics-only), the even − odd TS frame offset, and every frame's p(ψ_N) and
   which every tree-writing path is disabled (`/RUNEFIT` and EFIT mode 2 refused, MDSOUT forced
   to 0).
 - Every EFIT run is offline: the k-file checker must pass (every MDSOUT = 0, Green tables from
-  local files with MDSGREEN = 0), and EFIT runs inside `unshare -rn`, with no network.
+  local files with MDSGREEN = 0), and EFIT runs in a namespace with no network (`unshare` or
+  `bwrap`, verified at the start of each run).
+- If a tree cannot be backed up (anything other than "this shot has no such tree"), the run
+  stops before doing anything else.
 - **Backup and check.** Each run first backs up the EFIT21 and EFIT01 trees of the shot into
   `backup/<tree>_<shot>.pkl` (read-only files), unless a backup exists. At the end of the run,
   also after an error, every saved record is compared byte for byte with the live tree, and

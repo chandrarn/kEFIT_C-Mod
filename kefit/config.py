@@ -16,6 +16,20 @@ IDL_DIR = os.path.join(PACKAGE_DIR, 'idl')                  # local, safety-patc
 LIB_DIR = os.path.join(PACKAGE_DIR, 'lib')                  # libgfortran.so.4 for the EFIT binary
 GREEN_DIR = os.path.join(PACKAGE_DIR, 'green_local') + '/'  # Green tables + fixed dprobe.dat
 EFIT_EXE = '/usr/local/cmod/codes/efit/bin/efitd6565d'      # 65x65, double precision (system)
+# J. Wolfe's original IDL routines used by run_efitkts (get_ts_pressure, ...). Home folders are
+# mounted at /mnt/home on some C-Mod machines and at /home on others: the first folder that
+# holds the routines is used. Override with the environment variable KEFIT_WOLFE_DIR.
+WOLFE_DIR_CANDIDATES = ['/mnt/home/wolfe', '/home/wolfe']
+
+
+def wolfe_dir():
+    """Folder with the original run_efitkts routines on this machine (see WOLFE_DIR_CANDIDATES)."""
+    marker = os.path.join('idl', 'run_efit', 'get_ts_pressure.pro')
+    for d in ([os.environ['KEFIT_WOLFE_DIR']] if os.environ.get('KEFIT_WOLFE_DIR') else []) + WOLFE_DIR_CANDIDATES:
+        if os.path.exists(os.path.join(d, marker)):
+            return d
+    raise RuntimeError('the original run_efitkts IDL routines (idl/run_efit/get_ts_pressure.pro) were not '
+                       f'found under {WOLFE_DIR_CANDIDATES}; set KEFIT_WOLFE_DIR to the folder holding them')
 
 # ----------------------------------------------------------------------------- output folders
 def set_base_dir(base=None):

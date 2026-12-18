@@ -7,7 +7,7 @@ ECE sawtooth inversion radius. See README.md.
   kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 --ts-scale-tci --jobs 8   (time series)
 
 Steps for each shot:
-  0. safety: confirm `unshare -rn` isolates the network (EFIT runs offline), and back up
+  0. safety: confirm EFIT can be run with no network (unshare/bwrap, verified), and back up
      the EFIT21 and EFIT01 trees of the shot (read-only) unless <base>/backup/ has them
   1. k-files with IDL (k-file generation only; reads EFIT21 and Thomson from MDS+)
   2. Thomson frame check against the interferometer (warning only)
@@ -32,7 +32,7 @@ from .mds import connect
 from . import config, thomson, sawtooth
 from . import backup as backup_efit_trees
 from .kfiles import generate_kfiles, kfile_names, ms_of
-from .efit import network_is_isolated, read_gfile, afile_of
+from .efit import network_is_isolated, isolation_command, read_gfile, afile_of
 from .kinetic import fit_time, quality, save_json
 from .plots import eq_from_efit21, pressure_points, plot_final, r_q1_midplane, plot_sawtooth_check
 from .eqtools_ext import CModEFITxxTree
@@ -143,11 +143,15 @@ def main():
           + (f' (TS/TCI {args.ts_tci_range[0]:g}-{args.ts_tci_range[1]:g})' if args.ts_frames == 'agree' else '')
           + (', TS scaled to TCI' if args.ts_scale_tci else ''))
     if not network_is_isolated():
-        raise SystemExit('ABORT: `unshare -rn` does not isolate the network; EFIT would not be offline')
-    print('  offline EFIT confirmed: no network inside `unshare -rn`')
+        raise SystemExit('ABORT: none of `unshare -rn`, `unshare -Un`, `bwrap --unshare-net` isolates the '
+                         'network on this machine; EFIT would not be offline (see README, Requirements)')
+    print(f'  offline EFIT confirmed: no network inside `{" ".join(isolation_command())}`')
 
     # MDS+ safety net: back up before anything reads the trees, verify at the end (always)
-    backup_trees(shot)
+    try:
+        backup_trees(shot)
+    except RuntimeError as err:
+        raise SystemExit(f'ABORT: {err}')
     try:
         run(args, shot, times)
     finally:

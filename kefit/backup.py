@@ -36,6 +36,14 @@ def backup(tree_name, shot):
     try:
         tree = MDSplus.Tree(tree_name, shot, 'ReadOnly')
     except Exception as err:
+        # Only a missing pulse file (TreeFOPENR) means "this shot has no such tree". Anything
+        # else (e.g. TreeNOPATH: the MDS+ tree paths are not set in this shell) means the tree
+        # could not be backed up, and the run must not go on without a backup.
+        if type(err).__name__ != 'TreeFOPENR':
+            hint = (' The MDS+ tree paths are not set in this shell: use a login shell, or '
+                    '"source /etc/profile.d/mdsplus.sh".') if type(err).__name__ == 'TreeNOPATH' else ''
+            raise RuntimeError(f'cannot open the {tree_name.upper()} tree of {shot} to back it up '
+                               f'({type(err).__name__}).{hint}') from err
         print(f'  {tree_name} {shot}: no pulse file ({type(err).__name__}) - nothing to back up')
         return None
 

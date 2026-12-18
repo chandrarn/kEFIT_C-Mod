@@ -39,7 +39,7 @@ def generate_kfiles(shot, times, workdir, log=print):
     # IDL batch file that compiles the local routines: the template with the installed path
     setup = os.path.join(workdir, 'setup_kefit.pro')
     with open(os.path.join(config.IDL_DIR, 'setup_kefit.pro')) as fh:
-        text = fh.read().replace('{KEFIT_IDL_DIR}', config.IDL_DIR)
+        text = fh.read().replace('{KEFIT_IDL_DIR}', config.IDL_DIR).replace('{WOLFE_DIR}', config.wolfe_dir())
     with open(setup, 'w') as fh:
         fh.write(text)
     # EFIT (spawned by IDL in mode -5) needs the libgfortran.so.4 shipped in kefit/lib

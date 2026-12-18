@@ -39,7 +39,7 @@ every iteration.
                                     Python: add filtering, p′ basis, p′(0)=p(1)=p′(1)=0,
                                     q = 1 at R_inv [, edge model]
                                                                 │
-                                    EFIT mode 2 (unshare -rn) ◄─┘  ◄── iterate: re-map R_inv
+                                    EFIT mode 2 (no network)  ◄─┘  ◄── iterate: re-map R_inv
                                                                 │       (and edge model) into
                                                                 ▼       the new equilibrium
                                     gEQDSK_kEFIT_<shot>_<ms>, final_<shot>_<ms>.pdf
@@ -259,7 +259,9 @@ kinetic results to EFIT01. The layers below stop any of that from happening:
      `green` link in the run folder, not from MDS+);
    - `kefit.checker` (`kefit-check-kfile`) must confirm every `MDSOUT` is 0, `MDSGREEN` is 0, and that no
      namelist text is hidden inside quoted strings;
-   - EFIT runs inside `unshare -rn`, a namespace with no network at all.
+   - EFIT runs in a namespace with no network at all: the first of `unshare -rn`,
+     `unshare -Un`, `bwrap --unshare-net` that works on the machine, verified at the start of
+     every run (the MDS+ server must be unreachable from inside, by name and by IP address).
 4. **Automatic backup and check.**
    - Before anything reads MDS+, EFIT21 and EFIT01 for the shot are backed up read-only to
      `<base>/backup/`.

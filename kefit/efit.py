@@ -7,7 +7,10 @@ Safety layers, all required for every run:
      EFIT reads Green tables and geometry from files instead of MDS+;
   2. kefit.checker.check() must pass on the run copy (every MDSOUT = 0, no namelist
      text hidden in strings, MDSGREEN = 0, ...);
-  3. EFIT runs inside `unshare -rn`: a network namespace with no network at all.
+  3. EFIT runs inside a network namespace with no network at all: the first of
+     `unshare -rn`, `unshare -Un`, `bwrap --unshare-net` that works on this machine (some
+     machines restrict user namespaces, e.g. Ubuntu 26.04's AppArmor setting blocks
+     `unshare -r`). Each candidate is verified before use; with none, nothing runs.
 """
 import os
 import re
@@ -28,16 +31,58 @@ A_NAMES = ['tsaisq', 'rcencm', 'bcentr', 'pasmat', 'cpasma', 'rout', 'zout', 'ao
            'betap', 'ali', 'oleft', 'oright', 'otop', 'obott', 'qpsib', 'vertn']
 
 
+# ways to run a program with no network, in order of preference (none needs root)
+ISOLATION_CANDIDATES = [
+    ['unshare', '-rn'],                                   # user + network namespace, mapped to root
+    ['unshare', '-Un'],                                   # the same without the uid mapping
+    ['bwrap', '--unshare-net', '--dev-bind', '/', '/'],   # bubblewrap, whole filesystem visible
+]
+MDS_HOST = 'alcdata.psfc.mit.edu'
+_isolation = None                                         # cached choice (list) once verified
+
+
+def _isolation_works(prefix):
+    """True if, under `prefix`, a TCP connection to the MDS+ server fails both by name and by
+    IP address, and a file can still be written (EFIT writes its outputs)."""
+    import tempfile
+    try:
+        ip = socket.gethostbyname(MDS_HOST)               # resolved outside, so the IP test is real
+    except OSError:
+        ip = None
+    targets = [MDS_HOST] + ([ip] if ip else [])
+    probe = ('import socket, sys\n'
+             f'for host in {targets!r}:\n'
+             '    try:\n'
+             '        socket.create_connection((host, 8000), timeout=5); print("CONNECTED"); sys.exit()\n'
+             '    except OSError:\n'
+             '        pass\n'
+             'open(sys.argv[1], "w").write("ok")\n'
+             'print("blocked")\n')
+    with tempfile.TemporaryDirectory() as d:
+        test_file = os.path.join(d, 'write_test')
+        try:
+            out = subprocess.run(prefix + ['python3', '-c', probe, test_file],
+                                 capture_output=True, text=True, timeout=60).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return out == 'blocked' and os.path.exists(test_file)
+
+
+def isolation_command():
+    """The command prefix used to run EFIT without network (verified), or None if no candidate
+    works on this machine."""
+    global _isolation
+    if _isolation is None:
+        for prefix in ISOLATION_CANDIDATES:
+            if shutil.which(prefix[0]) and _isolation_works(prefix):
+                _isolation = prefix
+                break
+    return _isolation
+
+
 def network_is_isolated():
-    """True if a TCP connection to the MDS+ server fails inside `unshare -rn`."""
-    probe = ('import socket\n'
-             'try:\n'
-             '    socket.create_connection(("alcdata.psfc.mit.edu", 8000), timeout=5); print("CONNECTED")\n'
-             'except OSError:\n'
-             '    print("blocked")\n')
-    out = subprocess.run(['unshare', '-rn', 'python3', '-c', probe],
-                         capture_output=True, text=True, timeout=60).stdout.strip()
-    return out == 'blocked'
+    """True if EFIT can be run with no network on this machine (see isolation_command)."""
+    return isolation_command() is not None
 
 
 def prepare_run(src_kfile, rundir, in1=None, inwant=None, kinetic=True):
@@ -66,7 +111,10 @@ def run_efit(rundir, kfile_name):
     The answers piped to EFIT's prompts are: mode 2 (from k-files), 1 file, its name."""
     env = dict(os.environ, LD_LIBRARY_PATH=config.LIB_DIR + ':' + os.environ.get('LD_LIBRARY_PATH', ''))
     with open(os.path.join(rundir, 'logfile'), 'w') as log, open(os.path.join(rundir, 'errfile'), 'w') as err:
-        subprocess.run(['unshare', '-rn', config.EFIT_EXE], input=f'2\n1\n{kfile_name}\n', text=True,
+        prefix = isolation_command()
+        if prefix is None:                         # never run EFIT with network access
+            raise RuntimeError('no way to run EFIT without network on this machine (see isolation_command)')
+        subprocess.run(prefix + [config.EFIT_EXE], input=f'2\n1\n{kfile_name}\n', text=True,
                        stdout=log, stderr=err, cwd=rundir, env=env, timeout=600)
     # k1140701023.01800 / qx1140701023.01800 -> g1140701023.01800 (lstrip removes the prefix letters)
     g = os.path.join(rundir, 'g' + kfile_name.lstrip('kqx'))
