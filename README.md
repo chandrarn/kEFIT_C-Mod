@@ -41,7 +41,7 @@ access, and checks the EFIT trees before and after every run (see [MDS+ safety](
 
 ## Requirements
 
-A C-Mod Linux workstation (tested on the PSFC machines mfews-rianc, Ubuntu 24.04, and mfews03,
+A C-Mod Linux workstation (tested on the PSFC machines mfews-rianc, Ubuntu 24.04, and mfews03, mfews04 and mfews05,
 Ubuntu 26.04) with:
 
 - **MDS+ read access** to the C-Mod data server `alcdata`, and the MDSplus Python package of
