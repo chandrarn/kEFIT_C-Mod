@@ -10,6 +10,7 @@ disabled (/RUNEFIT and EFIT mode 2 refused, MDSOUT forced to 0), and every k-fil
 checked by kefit.checker before use.
 """
 import os
+import glob
 import subprocess
 import time
 
@@ -52,7 +53,8 @@ def run_idl(script, log_path, env):
 
 
 def generate_kfiles(shot, times, workdir, log=info, on_done=lambda: None):
-    """Run IDL for this shot, ONE CALL PER TIME, and return {t: (base k-file, kinetic k-file)}.
+    """Run IDL for this shot, ONE CALL PER TIME, and return {t: (base k-file, kinetic k-file)}
+    for the times that worked (see why_missing for the others).
     Existing, checked k-files are reused. on_done() is called after each time (progress bar).
 
     One time per call matters: get_ts_pressure median-filters the core Te and ne over
@@ -81,11 +83,24 @@ def generate_kfiles(shot, times, workdir, log=info, on_done=lambda: None):
         log(f'  IDL: generating k-files for {shot} at {t:.4f} s (k-file generation only)')
         run_idl(script, os.path.join(workdir, f'idl_console_{ms_of(t):05d}.log'), env)
         on_done()
-    for t, (base, kin) in out.items():
+    made = {t: paths for t, paths in out.items() if all(os.path.exists(p) for p in paths)}
+    for base, kin in made.values():
         for path, kinetic in [(base, False), (kin, True)]:
-            if not os.path.exists(path):
-                raise RuntimeError(f'IDL did not produce {path}; see the idl_console logs in {workdir}')
             problems, _ = check(path, require_kinetic=kinetic)
-            if problems:
+            if problems:                          # a safety problem: never go on with such a file
                 raise RuntimeError(f'k-file check failed for {path}: {problems}')
-    return out
+    return made
+
+
+def why_missing(shot, t, kdir):
+    """Reason why IDL made no k-files for this time, from its console log (the newest one, in kdir
+    or kdir/job<n>/)."""
+    name = f'idl_console_{ms_of(t):05d}.log'
+    logs = glob.glob(os.path.join(kdir, name)) + glob.glob(os.path.join(kdir, 'job*', name))
+    if not logs:
+        return 'IDL made no k-file'
+    path = max(logs, key=os.path.getmtime)
+    with open(path, errors='replace') as fh:
+        if 'No valid core TS data' in fh.read():
+            return 'no valid core Thomson data'
+    return f'IDL made no k-file (see {path})'

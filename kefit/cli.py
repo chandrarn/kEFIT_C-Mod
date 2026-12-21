@@ -32,7 +32,7 @@ from .mds import connect
 from . import config, thomson, sawtooth, console
 from .console import info, always
 from . import backup as backup_efit_trees
-from .kfiles import generate_kfiles, kfile_names, ms_of
+from .kfiles import generate_kfiles, kfile_names, ms_of, why_missing
 from .efit import network_is_isolated, isolation_command, read_gfile, afile_of
 from .kinetic import fit_time, quality, save_json, edge_filter
 from .plots import eq_from_efit21, pressure_points, plot_final, r_q1_midplane, plot_sawtooth_check
@@ -235,6 +235,16 @@ def run(args, shot, times):
     ts = thomson.fetch(shot)
     lo, hi = args.ts_tci_range
 
+    # times without a plasma (no EFIT21 there) are skipped; skipped = {time: reason}
+    tb_efit = e21.getTimeBase()
+    skipped = {t: f'outside the plasma: EFIT21 covers {tb_efit[0]:.3f}-{tb_efit[-1]:.3f} s'
+               for t in times if not tb_efit[0] - 0.0005 <= t <= tb_efit[-1] + 0.0005}
+    times = [t for t in times if t not in skipped]
+    for t, reason in skipped.items():
+        always(f'  WARNING: t = {t} s skipped, {reason}')
+    if not times:
+        raise SystemExit('no times left')
+
     # 2a. --ts-frames agree: move each time to the nearest TS frame that agrees with the TCI
     #     (before the k-files, which are made for the final times)
     if args.ts_frames == 'agree':
@@ -257,7 +267,15 @@ def run(args, shot, times):
             raise SystemExit('no times left after --ts-frames agree')
 
     # 1. k-files
-    kfiles = make_kfiles(shot, times, os.path.join(work, 'kfiles'), args.jobs)
+    kdir = os.path.join(work, 'kfiles')
+    kfiles = make_kfiles(shot, times, kdir, args.jobs)
+    for t in times:
+        if t not in kfiles:
+            skipped[t] = why_missing(shot, t, kdir)
+            always(f'  WARNING: t = {t} s skipped, {skipped[t]}')
+    times = [t for t in times if t in kfiles]
+    if not times:
+        raise SystemExit('no k-files could be made for any of the times')
 
     # 2. Thomson frame check (and --ts-scale-tci: rescale the TS pressure to the interferometer)
     ts_scale = {}
@@ -319,7 +337,7 @@ def run(args, shot, times):
             if result is not None:
                 fits[t] = result
     console.end_bar()
-    failed = [t for t in times if t not in fits]
+    failed = [t for t in times if t not in fits]             # EFIT failures (warned about above)
     times = [t for t in times if t in fits]
     if not times:
         raise SystemExit(f'EFIT failed at every time: {failed}')
@@ -433,13 +451,15 @@ def run(args, shot, times):
                      f'flags={";".join(q["efit_flags"]) or "-"}\n')
         for t in failed:
             fh.write(f'{shot} t={t:.3f}s FAILED: EFIT produced no equilibrium (see work/ logfile)\n')
+        for t, reason in skipped.items():
+            fh.write(f'{shot} t={t:.3f}s SKIPPED: {reason}\n')
     if failed:
         always(f'\n  WARNING: no equilibrium at {failed} s (EFIT failed); the other times are fine')
-    always(f'\n  {len(times)} of {len(times) + len(failed)} times fitted, output in {out} (plots/, eqdsk/, logs/; numbers in logs/summary.txt)')
+    always(f'\n  {len(times)} of {len(times) + len(failed) + len(skipped)} times fitted, output in {out} (plots/, eqdsk/, logs/; numbers in logs/summary.txt)')
 
 
 def make_kfiles(shot, times, kdir, jobs):
-    """k-files for all times in kdir; returns {t: (base k-file, kinetic k-file)}.
+    """k-files in kdir; returns {t: (base k-file, kinetic k-file)} for the times that worked.
     With jobs > 1 the missing ones are made by parallel IDL sessions, each in its own
     sub-folder kdir/job<n>/ (IDL and EFIT write fixed-name files in their folder), then copied
     into kdir so that later runs find and reuse them."""
@@ -462,7 +482,9 @@ def make_kfiles(shot, times, kdir, jobs):
     else:
         generate_kfiles(shot, todo, kdir, on_done=console.step_bar)
     console.end_bar()
-    return generate_kfiles(shot, times, kdir)          # nothing left to make: checks every k-file
+    # nothing left to make: this checks every k-file
+    done = [t for t in times if all(os.path.exists(os.path.join(kdir, n)) for n in kfile_names(shot, t))]
+    return generate_kfiles(shot, done, kdir)
 
 
 if __name__ == '__main__':

@@ -492,7 +492,7 @@ themselves are in `work/<shot>/`.)
 | `timeseries_<shot>_<ms>-<ms>.pdf` | one per `--time-range` run (or `--times` with `--timeseries`): the time series of that run (below) |
 | **`logs/`** | |
 | `summary_<tag>.json` | settings, R_inv, iteration history, quality numbers: χ², β_p, li(1) (EFIT's), li(3) (ITER definition) of the kinetic and magnetics-only fits, q0, ψ_N(q=1), q95, q(R_inv), pressure χ²/point, minimum p, monotonicity, EFIT flags |
-| `summary.txt` | one line per time, appended by each run (failed times are listed too) |
+| `summary.txt` | one line per time, appended by each run (failed and skipped times are listed too) |
 | `timeseries_<shot>_<ms>-<ms>.txt` | the numbers of the time-series plot |
 
 The g-file is named `gEQDSK_kEFIT_…` rather than `kEQDSK_…` because on C-Mod "KEQDSK" already
@@ -533,6 +533,7 @@ magnetics-only), the even − odd TS frame offset, and every frame's p(ψ_N) and
 | `q at the inversion radius is …` | q = 1 is a soft constraint; where core q is very flat it is not met exactly |
 | `edge model … not converged` / `q = 1 location not converged` | the iteration hit 8 EFIT runs; the result is the last run. Check the `final_` figure |
 | `no sawtooth crashes detected` | the fit runs without q = 1 (common at low field, where the ECE does not see the core) |
+| `t = … s skipped, outside the plasma` / `no valid core Thomson data` | nothing to fit at that time (before breakdown, after the plasma ended, or no laser pulse); the other times are run, and it is listed as SKIPPED in `summary.txt` |
 | `t = … s skipped, EFIT failed` | EFIT produced no equilibrium (e.g. "Problem in Decomposition" in `work/…/logfile`); the other times are kept and the failure is listed in `summary.txt` |
 | `EFIT flags #20/#21` in the summary | EFIT's own consistency warnings; they also appear in EFIT21's slices |
 | `MDS+ CHECK FAILED` | see [MDS+ safety](#mds-safety): stop and investigate |
