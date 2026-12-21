@@ -278,6 +278,16 @@ closes):
 nohup kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 --jobs 4 > run.log 2>&1 &
 ```
 
+**Less text on the screen:** `--quiet` (or `-q`) leaves only warnings, the result, the MDS+ check
+and the progress bars. The numbers of every time are still written to `summary.txt`.
+
+```bash
+kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 --jobs 4 --quiet
+```
+
+Progress bars (one per step: tree backup, k-files, EFIT fits, output files) are drawn with or
+without `--quiet`, but only on a terminal, never in a log file.
+
 **Rerunning** after changing settings: k-files are reused automatically. `--rerun` deletes the
 earlier EFIT runs of those times first; different settings already go to different run folders.
 
@@ -317,7 +327,7 @@ above grow.
 | `--timeseries` | off | also make the time-series plot of a `--times` run (always made with `--time-range`) |
 | `--base-dir DIR` | `$KEFIT_BASE_DIR`, else `.` | base folder for all output |
 | `--jobs N` | 1 | times processed in parallel (IDL k-files and EFIT fits) |
-| `--edge-model [off\|on\|auto]` | auto | monotone edge model beyond ψ_m: `on` always (`--edge-model` alone means `on`), `off` never, `auto` on for every time of the run if any plain fit has p rising outward by more than 1 kPa |
+| `--edge-model [off\|on\|auto]` | auto | monotone edge model beyond ψ_m: `on` always (`--edge-model` alone means `on`), `off` never, `auto` decides for each time: used where the plain fit has p rising outward by more than 1 kPa, unless the model misses the Thomson points it replaces |
 | `--psi-m PSI` | 0.5 | where the edge model starts (ψ_N) |
 | `--q1-weight W` | 1 | weight of the q = 1 constraint (EFIT's FWTXXQ) |
 | `--ts-scale-tci` | off | scale each frame's TS pressure (and errors) by TCI/TS, i.e. calibrate the TS density to the interferometer |
@@ -327,6 +337,7 @@ above grow.
 | `--work-subdir SUB` | none | use `work/<shot>/SUB/`; lets several runs of the **same shot** go at once |
 | `--rerun` | off | delete earlier EFIT runs of these times first (k-files are kept) |
 | `--keep-backup` | off | keep the EFIT21/EFIT01 backup of the shot after the final check (by default it is deleted once the check has passed) |
+| `-q`, `--quiet` | off | print only warnings, changes to the requested times, the result and the progress bars |
 
 Settings without a command-line option (spline knots, tolerances, thresholds) are in
 `kefit/config.py`.
@@ -393,19 +404,34 @@ pressure points every 0.05 in ψ_N (error max(5 %, 0.5 kPa)) from
 **When it is used:**
 
 - `--edge-model on`: always. Recommended in the ramp-down.
-- `--edge-model auto` (default): every time is first fitted without it; if any time's p(ψ_N)
-  rises outward by more than 1 kPa, the edge model is applied to **all** times of that run.
-  One model for a whole run keeps a time series consistent: mixing the two fits frame by frame
-  adds visible jitter.
+- `--edge-model auto` (default): decided **for each time**. The time is first fitted without it.
+  If p(ψ_N) then rises outward by more than 1 kPa, the edge model is tried, and kept only if it
+  still describes the Thomson points it replaces (χ² per point up to 4). If it misses them, as it
+  does with a pedestal, the plain fit is kept and its pressure bump is reported as a warning.
+  (Exception: if the plain fit has p < −1 kPa, the edge model is used anyway.)
 - `--edge-model off`: never.
 
 `summary_<tag>.json` records the setting (`edge_mode`) and whether the edge stage was used
 (`edge_model`).
 
-**Caveat:** at flat-top, profiles with a pedestal-like edge are flatter than the power law
-allows. α then sits at its 1.5 floor, the model slightly under-predicts the edge pressure, and
-p_m can creep between iterations, so a run may end "not converged" after 8 EFIT runs even though
-the q = 1 location has settled. Such equilibria are usable, but check `final_<tag>.pdf`.
+`edge_misfit` is the χ² per replaced Thomson point (empty if the model was not tried), and the
+time-series plot marks the times that used the model.
+
+**It cannot make a pedestal.** With α ≥ 1.5 the model always falls smoothly towards the edge. At a
+flat-top pedestal the Thomson points lie several times above it, α sits at its 1.5 floor and the
+points no longer have any influence. So do not use `on` for such times: edge p, p′ and edge
+current would be wrong, although q0 and q95 hardly change. In `final_<tag>.pdf` the points it
+replaced are open circles; if they lie well above the curve, the model does not fit.
+
+**Thomson points in `final_<tag>.pdf`:** filled circles are fitted by EFIT itself; open circles
+("edge model fit") only set the α of the edge model, and have weight 0 in EFIT; crosses are not
+used at all (σT_e/T_e > 1, or outside the last closed flux surface). The legend gives α, with
+"at limit" when it reached 1.5 or 10: the model then could not follow the open circles.
+
+**One model for a whole series.** With `auto`, neighbouring times can be fitted with and without
+the model, which adds some frame-to-frame jitter. For a study of small changes from frame to
+frame, use `on` or `off` for all times. (Until 21 Dec 2026 `auto` applied the edge model to all
+times of a run if any one needed it; flat-top results from then are worth redoing.)
 
 ---
 
@@ -556,6 +582,7 @@ magnetics-only), the even − odd TS frame offset, and every frame's p(ψ_N) and
 | `kefit/namelist.py` | k-file namelist reading and appending |
 | `kefit/eqtools_ext.py` | eqtools class that reads the EFITxx trees |
 | `kefit/mds.py` | MDS+ connection helper |
+| `kefit/console.py` | console output: `--quiet` and the progress bars |
 | `kefit/idl/` | local, safety-patched copies of `run_efitkts.pro` and helpers; `run_kefit.pro`; `setup_kefit.pro` (template) |
 | `kefit/lib/`, `kefit/green_local/` | libgfortran.so.4 for the EFIT binary; local Green-table folder |
 | `pyproject.toml`, `requirements.txt`, `wheels/`, `setup_venv.sh` | packaging and installation |

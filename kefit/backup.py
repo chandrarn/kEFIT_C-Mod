@@ -26,6 +26,7 @@ import numpy as np
 import MDSplus
 
 from . import config
+from .console import info
 
 TREES = ['efit21', 'efit01']
 
@@ -44,7 +45,7 @@ def backup(tree_name, shot):
                     '"source /etc/profile.d/mdsplus.sh".') if type(err).__name__ == 'TreeNOPATH' else ''
             raise RuntimeError(f'cannot open the {tree_name.upper()} tree of {shot} to back it up '
                                f'({type(err).__name__}).{hint}') from err
-        print(f'  {tree_name} {shot}: no pulse file ({type(err).__name__}) - nothing to back up')
+        info(f'  {tree_name} {shot}: no pulse file ({type(err).__name__}) - nothing to back up')
         return None
 
     records, inventory, n_fail = {}, [], 0
@@ -76,8 +77,8 @@ def backup(tree_name, shot):
     with open(base + '_inventory.txt.partial', 'w') as fh:
         fh.write('\n'.join(inventory) + '\n')
     size_mb = os.path.getsize(base + '.pkl.partial') / 1e6
-    print(f'  {tree_name} {shot}: {len(inventory)} nodes, {len(records)} with data, '
-          f'{n_fail} read errors -> {base}.pkl ({size_mb:.1f} MB)')
+    info(f'  {tree_name} {shot}: {len(inventory)} nodes, {len(records)} with data, '
+         f'{n_fail} read errors -> {base}.pkl ({size_mb:.1f} MB)')
     return meta
 
 

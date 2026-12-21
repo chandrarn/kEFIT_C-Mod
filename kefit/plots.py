@@ -10,6 +10,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
+from . import config
 from .efit import psin_at
 from .namelist import read_namelist
 
@@ -41,9 +42,14 @@ def jphi_midplane(e, sign=1.0):
     return R, j
 
 
-def pressure_points(kfile, eq):
-    """Pressure data of the final k-file: TS points (R>0, psi_N in `eq`), the boundary point
-    and edge-model points (RPRESS<0 = -psi_N), and their weights."""
+def pressure_points(kfile, eq, ts_good):
+    """Pressure data of the final k-file, with a mask for each kind of point:
+      ts_efit   TS points fitted by EFIT itself
+      ts_edge   TS points used only to fit the edge model (weight 0 in EFIT)
+      ts_drop   TS points not used (error too large, or outside the LCFS)
+      model     points generated from the edge model;  bdry   the boundary point p(1) = 0
+    TS points have RPRESS = R > 0 (psi_N from `eq`), the others RPRESS = -psi_N. ts_good =
+    kinetic.edge_filter() of the IDL k-file: 1/0 per TS point (they come first in the k-file)."""
     in1 = read_namelist(open(kfile).read(), 'IN1')
     n = in1['npress']
     rp = np.array(in1['rpress'][:n], float)
@@ -52,14 +58,19 @@ def pressure_points(kfile, eq):
     psin = -rp.copy()
     psin[ts] = psin_at(eq, rp[ts], zp[ts])
     fwt = np.array(in1['fwtpre'][:n], float)
+    good = np.zeros(n, bool)
+    good[:len(ts_good)] = np.asarray(ts_good) > 0
+    model = (~ts) & (rp != -1.0)
+    ts_edge = ts & (fwt == 0) & good & (psin < 1.0) & model.any()
     return {'R': rp, 'Z': zp, 'p': np.array(in1['pressr'][:n], float), 'sig': np.array(in1['sigpre'][:n], float),
-            'psin': psin, 'ts_used': ts & (fwt > 0), 'ts_drop': ts & (fwt == 0),
-            'bdry': (~ts) & (rp == -1.0), 'model': (~ts) & (rp != -1.0)}
+            'psin': psin, 'ts_efit': ts & (fwt > 0), 'ts_edge': ts_edge,
+            'ts_drop': ts & (fwt == 0) & ~ts_edge, 'bdry': (~ts) & (rp == -1.0), 'model': model}
 
 
-def plot_final(path, shot, ms, eqs, pts, r_inv, p_rf, subtitle):
+def plot_final(path, shot, ms, eqs, pts, r_inv, p_rf, subtitle, alpha=None):
     """The presentation figure. eqs = {'EFIT21', 'mag', 'kin'} equilibrium dicts; pts from
-    pressure_points(); r_inv [m] or nan; p_rf = ICRF power [MW] (title only)."""
+    pressure_points(); r_inv [m] or nan; p_rf = ICRF power [MW] (title only);
+    alpha = exponent of the edge model, if used (legend only)."""
     fig = plt.figure(figsize=(11, 8.5))
     gs = fig.add_gridspec(2, 3, width_ratios=[1.1, 1, 1])
     ax_fs = fig.add_subplot(gs[:, 0])
@@ -71,10 +82,13 @@ def plot_final(path, shot, ms, eqs, pts, r_inv, p_rf, subtitle):
         ax_fs.contour(e['r'], e['z'], e['psin_grid'], levels=[0.2, 0.4, 0.6, 0.8, 0.95],
                       colors=STYLE[name]['color'], linestyles=STYLE[name]['ls'], linewidths=0.7)
         ax_fs.plot(e['rbdry'], e['zbdry'], **STYLE[name], label=name)
-    u, dr = pts['ts_used'], pts['ts_drop']
-    ax_fs.plot(pts['R'][u], pts['Z'][u], 'o', ms=3, mfc='none', color='g', label='TS points used')
-    if dr.any():
-        ax_fs.plot(pts['R'][dr], pts['Z'][dr], 'x', ms=6, color='g', label='TS points weight 0')
+    # same TS markers here and in the pressure panel: (mask, marker style, legend)
+    ts_kinds = [(pts['ts_efit'], dict(marker='o', ms=3.5), 'TS (EFIT fit)'),
+                (pts['ts_edge'], dict(marker='o', ms=5, mfc='none'), 'TS (edge model fit)'),
+                (pts['ts_drop'], dict(marker='x', ms=6), 'TS (not used)')]
+    for m, style, label in ts_kinds:
+        if m.any():
+            ax_fs.plot(pts['R'][m], pts['Z'][m], ls='none', color='g', label=label, **style)
     if np.isfinite(r_inv):
         ax_fs.plot([r_inv], [0.0], '*', ms=12, color='m', label='ECE sawtooth inversion radius')
     ax_fs.set_aspect('equal')
@@ -100,14 +114,18 @@ def plot_final(path, shot, ms, eqs, pts, r_inv, p_rf, subtitle):
         ax_q.plot([psi_inv], [1.0], '*', ms=12, color='m', label='ECE R$_{inv}$ (q = 1 constraint)')
         ax_j.axvline(r_inv * 100, color='m', lw=0.8, ls=':', label='ECE R$_{inv}$')
 
-    ax_p.errorbar(pts['psin'][u], pts['p'][u] / 1e3, yerr=pts['sig'][u] / 1e3, fmt='o', ms=3,
-                  color='g', label=r'TS total p (fitted), $\psi_N$ from kin')
-    if dr.any():
-        ax_p.plot(pts['psin'][dr], pts['p'][dr] / 1e3, 'x', ms=7, color='g', label='TS weight 0')
+    for m, style, label in ts_kinds:
+        if m.any():
+            # no error bars on unused points: theirs can be larger than the whole panel
+            err = None if style['marker'] == 'x' else pts['sig'][m] / 1e3
+            ax_p.errorbar(pts['psin'][m], pts['p'][m] / 1e3, yerr=err, ls='none', elinewidth=0.8,
+                          color='g', label=label, **style)
     if pts['model'].any():
         m = pts['model']
+        # alpha at its limit: the model could not follow the TS points it was fitted to
+        at_limit = min(abs(alpha - limit) for limit in config.EDGE_ALPHA) < 0.01
         ax_p.errorbar(pts['psin'][m], pts['p'][m] / 1e3, yerr=pts['sig'][m] / 1e3, fmt='s', ms=3,
-                      mfc='none', color='C3', label='monotone edge-model points')
+                      mfc='none', color='C3', label=rf'edge model ($\alpha$ = {alpha:.1f}' + (', at limit)' if at_limit else ')'))
     b = pts['bdry']
     ax_p.errorbar(pts['psin'][b], pts['p'][b] / 1e3, yerr=pts['sig'][b] / 1e3, fmt='D', ms=4,
                   color='k', label=r'boundary point $p(1)=0$')
@@ -223,7 +241,8 @@ def plot_sawtooth_check(path, shot, sd, crash_t, tb, rmag, fits, window):
             where = 'inside' if i in inside else 'outside'
             ax_tr.plot(t[m] * 1e3, te[i][m], color=col, lw=0.8,
                        label=f'GPC ch{i + 1}  R={Rm[i] * 100:.1f} cm ({where} R_inv={rim * 100:.1f} cm)')
-        ax_tr.legend(fontsize=7, loc='upper right')
+        if chans:
+            ax_tr.legend(fontsize=7, loc='upper right')
     for tc in crash_t[(crash_t > tm - 0.015) & (crash_t < tm + 0.015)]:
         ax_tr.axvline(tc * 1e3, color='k', lw=0.5, alpha=0.5)
     ax_tr.set_xlabel('t [ms]')

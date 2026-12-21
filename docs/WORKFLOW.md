@@ -225,11 +225,11 @@ may survive beyond mid-radius, and the spline can make bumps or p < 0. With the 
 - **Refitting:** the model is refitted every iteration, together with the q = 1 location.
 - **Inside ψ_m** the core is still fitted freely to the Thomson data.
 
-`on` uses it always (recommended in the ramp-down). The default `auto` first fits every time
-without it and, if any time's pressure rises outward by more than 1 kPa, uses it for all the
-times of the run, so that a time series is fitted with one model. At flat-top, a pedestal-like
-edge is flatter than the power law allows (α at its 1.5 floor), so the model slightly
-under-predicts the edge pressure there.
+`on` uses it always (recommended in the ramp-down). The default `auto` decides for each time: the
+time is first fitted without the model, and if the pressure rises outward by more than 1 kPa the
+model is tried. It is kept only if χ² per replaced Thomson point is at most 4 (or if the plain fit
+has p < −1 kPa). The model cannot make a pedestal (α is at its 1.5 floor and the Thomson points lie
+well above it), so at such times the plain fit is kept, with a warning about its pressure bump.
 
 ### 4.5 Quality checks reported for each time
 

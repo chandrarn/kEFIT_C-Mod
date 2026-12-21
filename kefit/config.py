@@ -88,8 +88,15 @@ SAWTOOTH_WINDOW = 0.020       # s, crashes averaged for R_inv (or the nearest 3 
 
 # ----------------------------------------------------------------------------- edge model
 EDGE_PSI_M = 0.5              # psi_N beyond which the monotone edge model replaces the TS points
+EDGE_ALPHA = (1.5, 10.0)      # allowed range of the model's exponent alpha
 EDGE_STEP = 0.05              # spacing of the synthetic edge-model points in psi_N
 EDGE_REL_SIG = 0.05           # relative error of the synthetic points (floor P_BDRY_SIG)
 TOL_EDGE = 0.03               # stop when the model's p_m and alpha change by less than this
-EDGE_AUTO_RISE = 1.0          # kPa: --edge-model auto adds the edge stage if the plain kinetic
-                              # fit's p(psi_N) rises by more than this anywhere
+# --edge-model auto, decided for each time: the edge model is tried if the plain kinetic fit's
+# p(psi_N) rises by more than EDGE_AUTO_RISE anywhere, and kept only if it still describes the TS
+# points it replaces (chi2 per point up to EDGE_MAX_CHI2, i.e. about 2 sigma). It cannot make a
+# pedestal: at flat-top it gave chi2 5-33 per point in the runs of Dec 2026, against 1-4 in
+# low-pressure edges. A plain fit with p below EDGE_NEG_P is unphysical, and always replaced.
+EDGE_AUTO_RISE = 1.0          # kPa
+EDGE_MAX_CHI2 = 4.0
+EDGE_NEG_P = -1.0             # kPa

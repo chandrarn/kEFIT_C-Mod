@@ -67,7 +67,7 @@ def edge_model(text, eq, psi_m):
     psin = psin_at(eq, ts['rpress'], ts['zpress'])
     beyond = psin > psi_m
     use = (fwt > 0) & beyond & (psin < 1.0)
-    alphas = np.arange(1.5, 10.0001, 0.01)
+    alphas = np.arange(config.EDGE_ALPHA[0], config.EDGE_ALPHA[1] + 1e-4, 0.01)
     model = lambda x, al: p_m * ((1 - x) / (1 - psi_m)) ** al
     if use.any():
         # alpha: least-squares fit to the (weighted) TS points beyond psi_m, by a plain scan
@@ -84,6 +84,18 @@ def edge_model(text, eq, psi_m):
     syn_p = model(syn_psi, alpha)
     return {'psi_m': psi_m, 'p_m': p_m, 'alpha': alpha, 'n_ts': int(use.sum()), 'replace': beyond,
             'syn_psi': syn_psi, 'syn_p': syn_p, 'syn_sig': np.maximum(config.EDGE_REL_SIG * syn_p, config.P_BDRY_SIG)}
+
+
+def edge_misfit(text, eq, psi_m):
+    """chi2 per point of the good TS points beyond psi_m (those the edge model replaces) against the
+    pressure of `eq`; 0 if there are none."""
+    ts = ts_points(text)
+    psin = psin_at(eq, ts['rpress'], ts['zpress'])
+    use = (edge_filter(text) > 0) & (psin > psi_m) & (psin < 1.0)
+    if not use.any():
+        return 0.0
+    fit = np.interp(psin[use], eq['psin'], eq['pres'])
+    return float(np.mean(((ts['pressr'][use] - fit) / ts['sigpre'][use]) ** 2))
 
 
 def pressure_entries(text, edge=None):
@@ -163,7 +175,8 @@ def fit_time(shot, t, kfiles, r_inv, workdir, edge='off', psi_m=config.EDGE_PSI_
       kin_it<k>  kinetic fit, iterated until the q = 1 location (SIWANTQ) is self-consistent
       edge_it<k> the same with the monotone edge model, iterated until both SIWANTQ and the
                  edge model (p_m, alpha) are self-consistent. edge = 'on': always; 'auto': only
-                 if the kin stage's p(psi_N) rises by more than EDGE_AUTO_RISE; 'off': never
+                 if the kin stage's p(psi_N) rises by more than EDGE_AUTO_RISE and the edge model
+                 does not miss the TS points it replaces (EDGE_MAX_CHI2); 'off': never
     Returns a dict describing the final run (rundir, g-file), the full history and settings;
     'converged' is True only if every stage converged within MAX_IT runs."""
     base, kin = kfiles
@@ -176,7 +189,7 @@ def fit_time(shot, t, kfiles, r_inv, workdir, edge='off', psi_m=config.EDGE_PSI_
     eq_prev = read_gfile(g_mag)
     use_q1 = bool(np.isfinite(r_inv))
     if not use_q1:
-        log('    WARNING: no sawtooth inversion radius; q = 1 not constrained (EFIT21 q0 prior kept)')
+        log(f'    WARNING: t = {t} s: no sawtooth inversion radius; q = 1 not constrained (EFIT21 q0 prior kept)')
     history = []
 
     def iterate(stage, eq_prev, with_edge):
@@ -223,17 +236,25 @@ def fit_time(shot, t, kfiles, r_inv, workdir, edge='off', psi_m=config.EDGE_PSI_
     if edge is True or edge is False:                       # older callers passed a bool
         edge = 'on' if edge else 'off'
     eq, final, converged = iterate('kin', eq_prev, False)
-    use_edge = edge == 'on'
+    use_edge, misfit = edge == 'on', None
     if edge == 'auto':
         p = eq['pres']
         rise = float(np.max(p - np.minimum.accumulate(p)) / 1e3)      # kPa, 0 if monotonic
+        p_min = float(p.min() / 1e3)
         use_edge = rise > config.EDGE_AUTO_RISE
         log(f'    edge model auto: p rises by {rise:.2f} kPa -> ' + ('edge stage' if use_edge else 'not needed'))
     if use_edge:
-        eq, final, conv_edge = iterate('edge', eq, True)
-        converged = converged and conv_edge
+        eq_edge, final_edge, conv_edge = iterate('edge', eq, True)
+        misfit = edge_misfit(open(kin).read(), eq_edge, psi_m)
+        if edge == 'auto' and misfit > config.EDGE_MAX_CHI2 and p_min > config.EDGE_NEG_P:
+            use_edge = False                       # e.g. a pedestal: keep the plain fit
+            log(f'    edge model auto: misses the TS points beyond psi_N {psi_m:g} '
+                f'(chi2 {misfit:.1f} per point) -> plain fit kept')
+        else:
+            final, converged = final_edge, converged and conv_edge
     return {'shot': shot, 't': t, 'r_inv': float(r_inv) if use_q1 else None,
             'edge_mode': edge, 'edge_model': use_edge,           # edge_model: the edge stage was used
+            'edge_misfit': misfit,                               # chi2 per replaced TS point, None: not tried
             'psi_m': psi_m if use_edge else None, 'final': final, 'mag_gfile': g_mag, 'history': history,
             'converged': converged}
 

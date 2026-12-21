@@ -14,6 +14,7 @@ import subprocess
 import time
 
 from . import config
+from .console import always, info
 from .namelist import check
 
 
@@ -43,16 +44,16 @@ def run_idl(script, log_path, env):
             if 'Failed to acquire license' not in fh.read():
                 return
         if attempt < LICENSE_TRIES:
-            print(f'  IDL: no license available (try {attempt} of {LICENSE_TRIES}); '
-                  f'trying again in {LICENSE_WAIT} s')
+            always(f'  IDL: no license available (try {attempt} of {LICENSE_TRIES}); '
+                   f'trying again in {LICENSE_WAIT} s')
             time.sleep(LICENSE_WAIT)
     raise RuntimeError(f'IDL could not get a license in {LICENSE_TRIES} tries (see {log_path}). Run the same '
                        'command again later, perhaps with fewer --jobs; finished k-files are reused')
 
 
-def generate_kfiles(shot, times, workdir, log=print):
+def generate_kfiles(shot, times, workdir, log=info, on_done=lambda: None):
     """Run IDL for this shot, ONE CALL PER TIME, and return {t: (base k-file, kinetic k-file)}.
-    Existing, checked k-files are reused.
+    Existing, checked k-files are reused. on_done() is called after each time (progress bar).
 
     One time per call matters: get_ts_pressure median-filters the core Te and ne over
     (requested times x channels) with a 3x3 window whenever 3 or more times are requested
@@ -71,6 +72,7 @@ def generate_kfiles(shot, times, workdir, log=print):
     knots = '[' + ','.join(f'{k:g}' for k in config.PP_KNOTS) + ']'
     for t in times:
         if all(os.path.exists(p) for p in out[t]):
+            on_done()
             continue
         # IDL batch input: compile the local routines, make the k-files, quit
         script = (f'@{setup[:-4]}\n'
@@ -78,6 +80,7 @@ def generate_kfiles(shot, times, workdir, log=print):
                   'exit\n')
         log(f'  IDL: generating k-files for {shot} at {t:.4f} s (k-file generation only)')
         run_idl(script, os.path.join(workdir, f'idl_console_{ms_of(t):05d}.log'), env)
+        on_done()
     for t, (base, kin) in out.items():
         for path, kinetic in [(base, False), (kin, True)]:
             if not os.path.exists(path):
