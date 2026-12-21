@@ -11,6 +11,7 @@ checked by kefit.checker before use.
 """
 import os
 import subprocess
+import time
 
 from . import config
 from .namelist import check
@@ -25,6 +26,28 @@ def kfile_names(shot, t):
     """(base k-file, kinetic k-file) names that IDL writes for this time."""
     ms = ms_of(t)
     return f'k{shot}.{ms:05d}', f'qx{shot}.{ms:05d}'
+
+
+# IDL uses a shared (network) license, which is now and then refused for a moment
+LICENSE_TRIES = 10
+LICENSE_WAIT = 15              # s between tries
+
+
+def run_idl(script, log_path, env):
+    """Run an IDL batch script, console output to log_path. Tries again if IDL got no license."""
+    for attempt in range(1, LICENSE_TRIES + 1):
+        with open(log_path, 'w') as fh:
+            subprocess.run(['idl'], input=script, text=True, stdout=fh, stderr=subprocess.STDOUT,
+                           timeout=1800, env=env)
+        with open(log_path, errors='replace') as fh:
+            if 'Failed to acquire license' not in fh.read():
+                return
+        if attempt < LICENSE_TRIES:
+            print(f'  IDL: no license available (try {attempt} of {LICENSE_TRIES}); '
+                  f'trying again in {LICENSE_WAIT} s')
+            time.sleep(LICENSE_WAIT)
+    raise RuntimeError(f'IDL could not get a license in {LICENSE_TRIES} tries (see {log_path}). Run the same '
+                       'command again later, perhaps with fewer --jobs; finished k-files are reused')
 
 
 def generate_kfiles(shot, times, workdir, log=print):
@@ -54,9 +77,7 @@ def generate_kfiles(shot, times, workdir, log=print):
                   f"run_kefit, {shot}, [{t:.4f}], rundir='{workdir}', /realr, ppknti={knots}\n"
                   'exit\n')
         log(f'  IDL: generating k-files for {shot} at {t:.4f} s (k-file generation only)')
-        with open(os.path.join(workdir, f'idl_console_{ms_of(t):05d}.log'), 'w') as fh:
-            subprocess.run(['idl'], input=script, text=True, stdout=fh, stderr=subprocess.STDOUT,
-                           timeout=1800, env=env)
+        run_idl(script, os.path.join(workdir, f'idl_console_{ms_of(t):05d}.log'), env)
     for t, (base, kin) in out.items():
         for path, kinetic in [(base, False), (kin, True)]:
             if not os.path.exists(path):
