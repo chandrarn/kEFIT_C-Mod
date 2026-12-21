@@ -150,7 +150,7 @@ Everything is written under one **base folder**, chosen in this order:
 
 | folder | content |
 |---|---|
-| `output/<shot>/[<subdir>/]` | the products: kinetic and magnetics-only g- and a-files, k-files, figures, summaries |
+| `output/<shot>/[<subdir>/]` | the products: kinetic and magnetics-only g- and a-files, k-files, figures, summaries, sorted into `plots/`, `eqdsk/` and `logs/` |
 | `work/<shot>/` | k-files and every EFIT run (all iterations), with logs |
 | `data/` | caches of the Thomson and ECE data fetched from MDS+ (safe to delete) |
 | `backup/` | read-only copies of the EFIT21/EFIT01 trees (about 100 MB per shot), deleted after each run unless kept (see below) |
@@ -186,7 +186,7 @@ All examples assume the environment is active (`source ~/.venvs/kefit/bin/activa
 
 ```bash
 kefit-run --shot 1140701023 --times 0.96 1.0 1.04
-#   -> output/1140701023/: per time gEQDSK_kEFIT_1140701023_00960, final_1140701023_00960.pdf
+#   -> output/1140701023/: per time eqdsk/gEQDSK_kEFIT_1140701023_00960, plots/final_1140701023_00960.pdf
 #      (kinetic vs magnetics-only vs EFIT21), ...
 ```
 
@@ -206,7 +206,8 @@ and EFIT21:
 
 ```bash
 kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 --ts-scale-tci --jobs 4
-#   -> output/1120207008/timeseries_1120207008_00550-01530.pdf and .txt, plus every time's files
+#   -> output/1120207008/plots/timeseries_1120207008_00550-01530.pdf (numbers: logs/, same name .txt),
+#      plus every time's files
 ```
 
 **Combining runs** into one time series (several runs of a shot, times added later, or
@@ -228,7 +229,7 @@ kefit-run --shot 1120207008 --time-range 1.56 1.80 0.03 --ts-scale-tci --jobs 2 
           --edge-model on
 kefit-timeseries --shot 1120207008
 #   -> each run makes its own plot in its part folder; this makes
-#      output/1120207008/timeseries/timeseries_1120207008.pdf and .txt with all three parts
+#      output/1120207008/timeseries/plots/timeseries_1120207008.pdf with all three parts
 ```
 
 Run these one after another (or with different `--work-subdir`, see below): two runs of the
@@ -240,7 +241,7 @@ DT = 0.01 s puts every time on its own frame):
 ```bash
 kefit-run --shot 1120927010 --time-range 0.95 1.05 0.01 --jobs 4
 kefit-sequence --shot 1120927010
-#   -> output/1120927010/sequence_1120927010.pdf and sequence_stats_1120927010.txt
+#   -> output/1120927010/plots/sequence_1120927010.pdf and logs/sequence_stats_1120927010.txt
 ```
 
 **Which runs the analysis tools read.** Both read the summaries that `kefit-run` writes, from
@@ -251,7 +252,7 @@ the same base folder:
 | `kefit-timeseries` | `output/<shot>/timeseries/` and its subfolders, if that folder exists; otherwise the runs directly in `output/<shot>/` | `--folder F`: `output/<shot>/F/` and its subfolders |
 | `kefit-sequence` | `output/<shot>/sequence/`, if it exists; otherwise the runs directly in `output/<shot>/` | `--subdir S`: `output/<shot>/S/` |
 
-The results are written into the folder that was read. Runs kept in other subfolders (from
+The results are written into `plots/` and `logs/` of the folder that was read. Runs kept in other subfolders (from
 `--out-subdir`, e.g. tests of other settings) are never mixed in by default. To compare
 settings, give each its own `--out-subdir` and point the tool at it, e.g.
 `kefit-run ... --out-subdir scaled --ts-scale-tci` then `kefit-timeseries --shot X --folder scaled`.
@@ -467,17 +468,32 @@ the cost of a somewhat higher magnetic χ².
 In `output/<shot>/` (or `output/<shot>/<subdir>/`). `<tag>` = `<shot>_<ms, 5 digits>`, for example
 `1140701023_01800`.
 
+```
+output/<shot>/
+    plots/    all figures (.pdf)
+    eqdsk/    g-files, a-files, k-files
+    logs/     summaries and number tables (.json, .txt)
+```
+
+Outputs made before 21 December 2026 have all files directly in `output/<shot>/`. The analysis
+tools read both; if a time is there in both forms, they take the new one. (The EFIT and IDL logs
+themselves are in `work/<shot>/`.)
+
 | file | content |
 |---|---|
+| **`eqdsk/`** | |
 | `gEQDSK_kEFIT_<tag>` | **the equilibrium** (EFIT g-file, 65×65) |
 | `aEQDSK_kEFIT_<tag>` | EFIT a-file: global quantities, fitted coil currents |
 | `gEQDSK_mag_<tag>`, `aEQDSK_mag_<tag>` | the **magnetics-only** fit of the same time (offline EFIT with EFIT21's settings), for comparison |
 | `kfile_kEFIT_<tag>` | the exact EFIT input (k-file) of the final run, for reproducibility |
+| **`plots/`** | |
 | `final_<tag>.pdf` | validation figure: flux surfaces of EFIT21, the magnetics-only fit and the kinetic fit, with TS positions and R_inv; q; p with the data as fitted; p′; J_φ at Z = 0 |
 | `sawtooth_check_<shot>_<ms>-<ms>.pdf` | one per run, if q = 1 was constrained: check of the ECE inversion radius (below) |
-| `timeseries_<shot>_<ms>-<ms>.pdf`, `.txt` | one per `--time-range` run (or `--times` with `--timeseries`): the time series of that run (below) |
+| `timeseries_<shot>_<ms>-<ms>.pdf` | one per `--time-range` run (or `--times` with `--timeseries`): the time series of that run (below) |
+| **`logs/`** | |
 | `summary_<tag>.json` | settings, R_inv, iteration history, quality numbers: χ², β_p, li(1) (EFIT's), li(3) (ITER definition) of the kinetic and magnetics-only fits, q0, ψ_N(q=1), q95, q(R_inv), pressure χ²/point, minimum p, monotonicity, EFIT flags |
 | `summary.txt` | one line per time, appended by each run (failed times are listed too) |
+| `timeseries_<shot>_<ms>-<ms>.txt` | the numbers of the time-series plot |
 
 The g-file is named `gEQDSK_kEFIT_…` rather than `kEQDSK_…` because on C-Mod "KEQDSK" already
 names an EFIT namelist switch and the MDS+ node holding k-files.

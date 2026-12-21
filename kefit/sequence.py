@@ -20,14 +20,14 @@ Statistics, per quantity, over the frames in the folder:
   jit. odd   a series restricted to one TS laser would give (steps are then 2 frames long)
 
 Which folder is read: --subdir S: output/<shot>/S/; default: output/<shot>/sequence/ if it
-exists, otherwise the runs directly in output/<shot>/. Outputs go into that folder.
+exists, otherwise the runs directly in output/<shot>/. The figure goes into its
+plots/ and the statistics into its logs/.
 
 Run:  kefit-run --shot 1120927019 --time-range 0.95 1.05 0.01 && kefit-sequence --shot 1120927019
 """
 import os
 import sys
 import json
-import glob
 import argparse
 
 import numpy as np
@@ -47,7 +47,7 @@ LABELS = {'betap': r'$\beta_p$', 'li3': 'li(3)', 'q0': r'$q_0$', 'psin_q1': r'$\
 
 def load(shot, folder):
     """One record per time: kinetic and magnetics-only values, profiles, TS frame info."""
-    paths = sorted(glob.glob(os.path.join(folder, f'summary_{shot}_*.json')))
+    paths = config.find_summaries(folder, shot)
     if not paths:
         raise SystemExit(f'no summary_{shot}_*.json in {folder}')
     ts = thomson.fetch(shot)
@@ -202,8 +202,8 @@ def main():
         if len(rows) < 3:
             raise SystemExit(f'only {len(rows)} frames with TS/TCI in {lo:g}-{hi:g}')
     stats = statistics(rows)
-    plot(args.shot, rows, e21, stats, os.path.join(folder, f'sequence_{args.shot}{suffix}.pdf'), note)
-    stats_path = os.path.join(folder, f'sequence_stats_{args.shot}{suffix}.txt')
+    plot(args.shot, rows, e21, stats, config.out_path(folder, 'plots', f'sequence_{args.shot}{suffix}.pdf'), note)
+    stats_path = config.out_path(folder, 'logs', f'sequence_stats_{args.shot}{suffix}.txt')
     write_stats(args.shot, rows, stats, stats_path)
     print(open(stats_path).read())
 

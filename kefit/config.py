@@ -9,6 +9,7 @@ Two kinds of paths:
     KEFIT_BASE_DIR, or else the current working directory. See set_base_dir().
 """
 import os
+import glob
 
 # ----------------------------------------------------------------------------- package files
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +65,40 @@ def analysis_folder(shot, folder, default_sub):
     if os.path.isdir(os.path.join(root, default_sub)):
         return os.path.join(root, default_sub), True
     return root, False
+
+
+# Layout of a run folder, output/<shot>/[<subdir>/]:
+#   plots/  every figure (.pdf)
+#   eqdsk/  g- and a-files (kinetic and magnetics-only), and the k-file of the kinetic fit
+#   logs/   summary_<tag>.json, summary.txt, and the number tables of the analysis tools
+def out_path(folder, kind, name):
+    """Path of output file `name` in the plots/, eqdsk/ or logs/ part of a run folder (created)."""
+    assert kind in ('plots', 'eqdsk', 'logs')
+    os.makedirs(os.path.join(folder, kind), exist_ok=True)
+    return os.path.join(folder, kind, name)
+
+
+def run_folder(summary_path):
+    """The run folder a summary_<tag>.json belongs to. Outputs from before 21 Dec 2026 have all
+    their files directly in the run folder, without logs/."""
+    folder = os.path.dirname(os.path.abspath(summary_path))
+    return os.path.dirname(folder) if os.path.basename(folder) == 'logs' else folder
+
+
+def find_summaries(folder, shot, recursive=False):
+    """Every summary_<shot>_<ms>.json of the runs in folder (and its subfolders if recursive), in
+    the present or the old flat layout. A time that a run folder has in both counts once: the
+    one in logs/ is the newer."""
+    name = f'summary_{shot}_*.json'
+    if recursive:
+        paths = glob.glob(os.path.join(folder, '**', name), recursive=True)
+    else:
+        paths = glob.glob(os.path.join(folder, name)) + glob.glob(os.path.join(folder, 'logs', name))
+    found = {}
+    for path in sorted(paths, key=lambda p: os.path.basename(os.path.dirname(p)) == 'logs'):
+        found[run_folder(path), os.path.basename(path)] = path         # logs/ come last and win
+    return sorted(found.values())
+
 
 # ----------------------------------------------------------------------------- EFIT trees
 EFIT_TREE = 'efit21'          # magnetics-only EFIT used for settings, TS mapping, comparison

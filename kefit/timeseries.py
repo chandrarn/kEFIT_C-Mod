@@ -16,7 +16,8 @@ time, the kinetic fit ('kin'), the offline magnetics-only rerun ('mag') and EFIT
   TS/TCI scale factor and edge model use
 
 Frames with EFIT error flags or a not-converged iteration are marked with a black x.
-Output: timeseries_<shot>.pdf (and .txt with the numbers) in the folder that was read.
+Output: plots/timeseries_<shot>.pdf and logs/timeseries_<shot>.txt (the numbers) in the folder
+that was read.
 
 Run:  kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 && kefit-timeseries --shot 1120207008
       or, for a discharge run in parts with --out-subdir timeseries/<part>:
@@ -25,7 +26,6 @@ Run:  kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 && kefit-timeserie
 import os
 import sys
 import json
-import glob
 import argparse
 
 import numpy as np
@@ -48,9 +48,7 @@ def beta_n(a):
 
 def load(shot, folder, recursive=True):
     """Rows for every summary_<shot>_*.json in folder (and its subfolders if recursive)."""
-    pattern = os.path.join(folder, '**', f'summary_{shot}_*.json') if recursive else \
-        os.path.join(folder, f'summary_{shot}_*.json')
-    rows = load_summaries(sorted(glob.glob(pattern, recursive=recursive)))
+    rows = load_summaries(config.find_summaries(folder, shot, recursive))
     if not rows:
         raise SystemExit(f'no summary_{shot}_*.json under {folder}')
     return rows
@@ -66,7 +64,7 @@ def load_summaries(paths):
         kin_g, mag_g = read_gfile(files['kin_g']), read_gfile(files['mag_g'])
         a_kin, a_mag = read_afile(files['kin_a']), read_afile(files['mag_a'])
         rows.append({
-            't': js['t'], 'part': os.path.basename(os.path.dirname(path)),
+            't': js['t'], 'part': os.path.basename(config.run_folder(path)),
             'bad': bool(q['efit_flags']) or not js.get('converged', True),
             'edge': bool(js.get('edge_model')), 'scale': js.get('ts_scale_tci') or 1.0,
             'r_inv': js['r_inv'], 'kin': {
@@ -216,9 +214,11 @@ def main():
     folder, recursive = config.analysis_folder(args.shot, args.folder, 'timeseries')
     print(f'reading runs in {folder}' + (' and its subfolders' if recursive else ''))
     rows = load(args.shot, folder, recursive)
-    plot(args.shot, rows, os.path.join(folder, f'timeseries_{args.shot}.pdf'))
-    write_table(args.shot, rows, os.path.join(folder, f'timeseries_{args.shot}.txt'))
-    print(f'{len(rows)} times -> {folder}/timeseries_{args.shot}.pdf, .txt')
+    pdf = config.out_path(folder, 'plots', f'timeseries_{args.shot}.pdf')
+    txt = config.out_path(folder, 'logs', f'timeseries_{args.shot}.txt')
+    plot(args.shot, rows, pdf)
+    write_table(args.shot, rows, txt)
+    print(f'{len(rows)} times -> {pdf}\n         and {txt}')
 
 
 if __name__ == '__main__':

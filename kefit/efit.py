@@ -137,12 +137,14 @@ def afile_of(gfile):
 
 
 def products(summary_path):
-    """g- and a-files of the kinetic and magnetics-only fits of one time, from the output folder
-    holding summary_<tag>.json: {'kin_g', 'kin_a', 'mag_g', 'mag_a'}. Outputs written before the
+    """g- and a-files of the kinetic and magnetics-only fits of one time, from the run folder that
+    summary_<tag>.json belongs to: {'kin_g', 'kin_a', 'mag_g', 'mag_a'}. Outputs written before the
     magnetics-only files were copied to output/ fall back to the run folders in work/ (as
     recorded in the summary), if those still exist."""
     import json
-    folder = os.path.dirname(summary_path)
+    folder = config.run_folder(summary_path)
+    if os.path.basename(os.path.dirname(summary_path)) == 'logs':      # else: old flat layout
+        folder = os.path.join(folder, 'eqdsk')
     tag = os.path.basename(summary_path)[len('summary_'):-len('.json')]
     out = {'kin_g': os.path.join(folder, f'gEQDSK_kEFIT_{tag}'), 'kin_a': os.path.join(folder, f'aEQDSK_kEFIT_{tag}'),
            'mag_g': os.path.join(folder, f'gEQDSK_mag_{tag}'), 'mag_a': os.path.join(folder, f'aEQDSK_mag_{tag}')}
@@ -157,6 +159,8 @@ def products(summary_path):
                                             f'{os.path.dirname(work[k])} no longer exists')
                 out[k] = work[k]
     return out
+
+
 def read_gfile(path):
     """g-file -> dict with the grid, psi_N(R,Z), boundary, and 1-D profiles."""
     with open(path) as fh:

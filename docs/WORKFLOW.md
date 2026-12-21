@@ -42,8 +42,8 @@ every iteration.
                                     EFIT mode 2 (no network)  ◄─┘  ◄── iterate: re-map R_inv
                                                                 │       (and edge model) into
                                                                 ▼       the new equilibrium
-                                    gEQDSK_kEFIT_<shot>_<ms>, final_<shot>_<ms>.pdf
-                                    sawtooth_check_<shot>_<ms>-<ms>.pdf (R_inv sanity check)
+                                    eqdsk/gEQDSK_kEFIT_<shot>_<ms>, plots/final_<shot>_<ms>.pdf,
+                                    plots/sawtooth_check_<shot>_<ms>-<ms>.pdf (R_inv sanity check)
 ```
 
 ---
@@ -239,7 +239,7 @@ well above it), so at such times the plain fit is kept, with a warning about its
 - Pressure χ² per Thomson point, evaluated in the final geometry.
 - βp, li, q0, ψ_N(q=1) and q95.
 
-All of these are in `summary_<tag>.json` and `summary.txt`.
+All of these are in `logs/summary_<tag>.json` and `logs/summary.txt`.
 
 ---
 

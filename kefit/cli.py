@@ -14,7 +14,7 @@ Steps for each shot:
   3. sawtooth crashes and inversion radius from ECE
   4. per time: magnetics-only EFIT, then the kinetic fit with q = 1 at R_inv (iterated),
      optionally followed by the edge model
-  5. outputs in <base>/output/<shot>/, including sawtooth_check_*.pdf when q = 1 was constrained
+  5. outputs in <base>/output/<shot>/ (plots/, eqdsk/ and logs/), including sawtooth_check_*.pdf when q = 1 was constrained
   6. safety: compare EFIT21/EFIT01 with the backup (always, also after an error); any changed
      record or new data is reported loudly and the exit code is 2
 Nothing is written to MDS+.
@@ -328,7 +328,9 @@ def run(args, shot, times):
         if used:
             always(f'\n  edge model auto: used at {len(used)} of {len(times)} times: {used} s')
 
-    # 5. outputs
+    # 5. outputs, in out/plots, out/eqdsk and out/logs
+    out_path = lambda kind, name: config.out_path(out, kind, name)
+    out_rel = os.path.relpath(out, config.BASE_DIR)
     rows, saw_fits = [], []
     console.start_bar('Output files', len(times))
     for t in times:
@@ -343,13 +345,13 @@ def run(args, shot, times):
         f = res['final']
         tag = f'{shot}_{ms:05d}'
         gname = f'gEQDSK_kEFIT_{tag}'
-        shutil.copy(f['gfile'], os.path.join(out, gname))
-        shutil.copy(afile_of(f['gfile']), os.path.join(out, f'aEQDSK_kEFIT_{tag}'))
-        shutil.copy(res['mag_gfile'], os.path.join(out, f'gEQDSK_mag_{tag}'))
-        shutil.copy(afile_of(res['mag_gfile']), os.path.join(out, f'aEQDSK_mag_{tag}'))
+        shutil.copy(f['gfile'], out_path('eqdsk', gname))
+        shutil.copy(afile_of(f['gfile']), out_path('eqdsk', f'aEQDSK_kEFIT_{tag}'))
+        shutil.copy(res['mag_gfile'], out_path('eqdsk', f'gEQDSK_mag_{tag}'))
+        shutil.copy(afile_of(res['mag_gfile']), out_path('eqdsk', f'aEQDSK_mag_{tag}'))
         kq = [n for n in os.listdir(f['rundir']) if n.startswith('qx')][0]   # final k-file (with our entries)
-        shutil.copy(os.path.join(f['rundir'], kq), os.path.join(out, f'kfile_kEFIT_{tag}'))
-        save_json(os.path.join(out, f'summary_{tag}.json'), res)
+        shutil.copy(os.path.join(f['rundir'], kq), out_path('eqdsk', f'kfile_kEFIT_{tag}'))
+        save_json(out_path('logs', f'summary_{tag}.json'), res)
 
         eqs = {'EFIT21': eq_from_efit21(e21, t), 'mag': read_gfile(res['mag_gfile']),
                'kin': read_gfile(f['gfile'])}
@@ -359,9 +361,9 @@ def run(args, shot, times):
             sub += f', monotone edge model beyond $\\psi_N$={args.psi_m:g}'
         if args.ts_scale_tci:
             sub += (f', TS x TCI/TS = {ts_scale[t]:.2f}' if t in ts_scale else ', TS not scaled (no TS/TCI)')
-        plot_final(os.path.join(out, f'final_{tag}.pdf'), shot, ms, eqs, pts, r_inv,
+        plot_final(out_path('plots', f'final_{tag}.pdf'), shot, ms, eqs, pts, r_inv,
                    rf_power(shot, t), sub, alpha=f.get('edge_alpha'))
-        info(f'  -> {os.path.relpath(out, config.BASE_DIR)}/{gname}, final_{tag}.pdf')
+        info(f'  -> {out_rel}/eqdsk/{gname}, plots/final_{tag}.pdf')
         info('     ' + ', '.join(f'{k} {v:.3g}' if isinstance(v, float) else f'{k} {v}' for k, v in qual.items()))
         # warnings: anything that should make you look at final_<tag>.pdf before using the result
         problems = []
@@ -396,9 +398,9 @@ def run(args, shot, times):
     if any(np.isfinite(ri) for _, ri, _ in saw_fits):
         ms_all = sorted(ms_of(t) for t in times)
         name = f'sawtooth_check_{shot}_{ms_all[0]:05d}' + (f'-{ms_all[-1]:05d}' if len(ms_all) > 1 else '') + '.pdf'
-        plot_sawtooth_check(os.path.join(out, name), shot, sd, crash_t, tb, rmag, saw_fits,
+        plot_sawtooth_check(out_path('plots', name), shot, sd, crash_t, tb, rmag, saw_fits,
                             config.SAWTOOTH_WINDOW)
-        info(f'\n  -> {os.path.relpath(out, config.BASE_DIR)}/{name}')
+        info(f'\n  -> {out_rel}/plots/{name}')
     else:
         info('\n  no ECE inversion radius at any time: no q = 1 constraint, no sawtooth_check plot')
 
@@ -407,18 +409,18 @@ def run(args, shot, times):
     # final_<tag>.pdf (kinetic vs magnetics-only vs EFIT21).
     if (args.time_range or args.timeseries) and len(times) >= 2:
         ms_all = sorted(ms_of(t) for t in times)
-        stem = os.path.join(out, f'timeseries_{shot}_{ms_all[0]:05d}-{ms_all[-1]:05d}')
+        name = f'timeseries_{shot}_{ms_all[0]:05d}-{ms_all[-1]:05d}'
         try:
             from . import timeseries
-            n = timeseries.make(shot, [os.path.join(out, f'summary_{shot}_{ms:05d}.json') for ms in ms_all],
-                                stem + '.pdf', stem + '.txt')
-            info(f'  -> {os.path.relpath(stem, config.BASE_DIR)}.pdf/.txt ({n} times)')
+            n = timeseries.make(shot, [out_path('logs', f'summary_{shot}_{ms:05d}.json') for ms in ms_all],
+                                out_path('plots', name + '.pdf'), out_path('logs', name + '.txt'))
+            info(f'  -> {out_rel}/plots/{name}.pdf, logs/{name}.txt ({n} times)')
         except Exception as err:                  # a plotting problem must not lose the fits
             always(f'  WARNING: time-series plot failed ({type(err).__name__}: {err}); '
                    f'run kefit-timeseries to retry')
 
     # summary table for this invocation (appended)
-    with open(os.path.join(out, 'summary.txt'), 'a') as fh:
+    with open(out_path('logs', 'summary.txt'), 'a') as fh:
         for t, edge, stage, it, r_inv, q in rows:
             q_inv = f'{q["q_at_rinv"]:.3f}' if q['q_at_rinv'] is not None else '-'   # '-': no q = 1 constraint
             fh.write(f'{shot} t={t:.3f}s edge={"psi_m=%.2f" % args.psi_m if edge else "off"} '
@@ -433,7 +435,7 @@ def run(args, shot, times):
             fh.write(f'{shot} t={t:.3f}s FAILED: EFIT produced no equilibrium (see work/ logfile)\n')
     if failed:
         always(f'\n  WARNING: no equilibrium at {failed} s (EFIT failed); the other times are fine')
-    always(f'\n  {len(times)} of {len(times) + len(failed)} times fitted, output in {out} (numbers: summary.txt)')
+    always(f'\n  {len(times)} of {len(times) + len(failed)} times fitted, output in {out} (plots/, eqdsk/, logs/; numbers in logs/summary.txt)')
 
 
 def make_kfiles(shot, times, kdir, jobs):
