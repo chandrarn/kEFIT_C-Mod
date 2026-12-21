@@ -279,15 +279,17 @@ closes):
 nohup kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 --jobs 4 > run.log 2>&1 &
 ```
 
-**Less text on the screen:** `--quiet` (or `-q`) leaves only warnings, the result, the MDS+ check
-and the progress bars. The numbers of every time are still written to `summary.txt`.
+**What is printed.** By default (`--quiet`) only warnings, the result, the MDS+ check and the
+progress bars. The numbers of every time are in `logs/summary.txt`. `--verbose` (or `-v`) also
+prints the details of every step: Thomson frames, each EFIT iteration, the edge-model decision,
+and every file written. It is useful for a log file or when something looks wrong:
 
 ```bash
-kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 --jobs 4 --quiet
+kefit-run --shot 1120207008 --time-range 0.55 1.53 0.02 --jobs 4 --verbose
 ```
 
-Progress bars (one per step: tree backup, k-files, EFIT fits, output files) are drawn with or
-without `--quiet`, but only on a terminal, never in a log file.
+Progress bars (one per step: tree backup, k-files, EFIT fits, output files) are only drawn on a
+terminal, never in a log file.
 
 **Rerunning** after changing settings: k-files are reused automatically. `--rerun` deletes the
 earlier EFIT runs of those times first; different settings already go to different run folders.
@@ -338,7 +340,8 @@ above grow.
 | `--work-subdir SUB` | none | use `work/<shot>/SUB/`; lets several runs of the **same shot** go at once |
 | `--rerun` | off | delete earlier EFIT runs of these times first (k-files are kept) |
 | `--keep-backup` | off | keep the EFIT21/EFIT01 backup of the shot after the final check (by default it is deleted once the check has passed) |
-| `-q`, `--quiet` | off | print only warnings, changes to the requested times, the result and the progress bars |
+| `-q`, `--quiet` | on | print only warnings, changes to the requested times, the result and the progress bars |
+| `-v`, `--verbose` | off | print the details of every step and time as well |
 
 Settings without a command-line option (spline knots, tolerances, thresholds) are in
 `kefit/config.py`.

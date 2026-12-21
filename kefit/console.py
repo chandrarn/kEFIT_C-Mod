@@ -1,6 +1,6 @@
 """Console output of kefit-run: detail lines, important lines, and one progress bar.
 
-  info(text)    detail; not shown with --quiet
+  info(text)    detail; only shown with kefit-run --verbose
   always(text)  warnings, safety messages, the start and the result; always shown
   start_bar(label, total), step_bar(), end_bar()
                 progress bar of the current step. Only drawn on a terminal, so a log file
@@ -13,7 +13,7 @@ import sys
 import time
 import threading
 
-quiet = False                      # set by kefit-run --quiet
+quiet = False                      # kefit-run sets this, unless --verbose
 WIDTH = 30                         # characters
 
 _lock = threading.RLock()

@@ -146,8 +146,10 @@ def main():
     ap.add_argument('--out-subdir', default='',
                     help='write outputs to output/<shot>/<subdir>/ (e.g. for tests of non-default settings)')
     ap.add_argument('--rerun', action='store_true', help='delete earlier EFIT runs for these times first')
-    ap.add_argument('-q', '--quiet', action='store_true',
-                    help='print only warnings, the result and (on a terminal) the progress bars')
+    ap.add_argument('-q', '--quiet', action='store_true', default=True,
+                    help='print only warnings, the result and (on a terminal) the progress bars (the default)')
+    ap.add_argument('-v', '--verbose', dest='quiet', action='store_false',
+                    help='print the details of every step and time')
     args = ap.parse_args()
     console.quiet = args.quiet
     shot = args.shot
